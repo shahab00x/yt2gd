@@ -111,4 +111,19 @@ export const api = {
       reset: (id) => request('POST', `/bastyon/watchers/${id}/reset`),
     },
   },
+
+  // --------------------------------------------------------------------------
+  // Google Drive Auto (channel/playlist watchers → Drive folders)
+  // --------------------------------------------------------------------------
+  gdriveAuto: {
+    watchers: {
+      list: () => request('GET', '/gdrive/watchers'),
+      get: (id) => request('GET', `/gdrive/watchers/${id}`),
+      create: (data) => request('POST', '/gdrive/watchers', data),
+      update: (id, data) => request('PUT', `/gdrive/watchers/${id}`, data),
+      remove: (id) => request('DELETE', `/gdrive/watchers/${id}`),
+      checkNow: (id) => request('POST', `/gdrive/watchers/${id}/check`),
+      reset: (id) => request('POST', `/gdrive/watchers/${id}/reset`),
+    },
+  },
 };

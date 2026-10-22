@@ -1,0 +1,328 @@
+/**
+ * Integration-ish scheduler tests with an isolated watcher store and mocked
+ * YouTube/Drive pipeline. No network or real Drive access is used.
+ *
+ * Run: node --test server/services/gdrive-auto/scheduler.test.js
+ */
+
+import { test, beforeEach, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+
+const DATA_DIR = mkdtempSync(join(tmpdir(), 'yt2gd-gdrive-auto-'));
+process.env.GDRIVE_AUTO_DATA_DIR = DATA_DIR;
+
+const watchers = await import('./watchers.js');
+const { runWatcherCheck } = await import('./scheduler.js');
+
+const WATCHERS_FILE = join(DATA_DIR, 'gdrive-watchers.json');
+let seq = 0;
+
+beforeEach(() => {
+  rmSync(WATCHERS_FILE, { force: true });
+});
+
+after(() => {
+  rmSync(DATA_DIR, { recursive: true, force: true });
+});
+
+function makeWatcher(overrides = {}) {
+  return watchers.createWatcher({
+    type: 'channel',
+    name: `test-watcher-${++seq}`,
+    sourceUrl: 'https://www.youtube.com/@testchannel/videos',
+    format: 'video',
+    quality: 'best',
+    audioLanguage: 'original',
+    checkIntervalMinutes: 15,
+    keepFiles: 2,
+    initialMode: 'latest',
+    ...overrides,
+  });
+}
+
+function entry(id, timestamp, title = id) {
+  return {
+    videoId: id,
+    url: `https://www.youtube.com/watch?v=${id}&list=PLexample`,
+    title,
+    timestamp,
+    liveStatus: null,
+  };
+}
+
+const A = 'aaaaaaaaaaa';
+const B = 'bbbbbbbbbbb';
+const C = 'ccccccccccc';
+const D = 'ddddddddddd';
+const E = 'eeeeeeeeeee';
+
+function makeDeps({
+  entries,
+  filteredLiveIds = [],
+  existingFiles = [],
+  uploadImpl = null,
+  downloadImpl = null,
+  fetchDateImpl = null,
+  pruneImpl = null,
+  ensureFolderImpl = null,
+} = {}) {
+  const calls = { downloads: [], uploads: [], dates: [], prunes: [], lists: 0 };
+  let fileCounter = 0;
+
+  const deps = {
+    fetchListing: async () => ({ entries, filteredLiveIds }),
+    fetchDate: async (url, options) => {
+      calls.dates.push({ url, options });
+      return fetchDateImpl ? fetchDateImpl(url) : null;
+    },
+    downloadVideo: async (url, options) => {
+      calls.downloads.push({ url, options });
+      if (downloadImpl) return downloadImpl(url, options);
+      const filePath = join(options.outputDir, 'Downloaded video.mp4');
+      writeFileSync(filePath, 'fake-media');
+      return { filePath, title: 'Downloaded video' };
+    },
+    getDrive: () => ({ mockDrive: true }),
+    ensureFolder: async (drive, folderName) => {
+      if (ensureFolderImpl) return ensureFolderImpl(drive, folderName);
+      return { id: 'folder-1', name: folderName, webViewLink: 'https://drive.example/folder-1' };
+    },
+    listFolderFiles: async () => {
+      calls.lists += 1;
+      return existingFiles;
+    },
+    uploadFile: async (drive, filePath, folderId, remoteName) => {
+      calls.uploads.push({ drive, filePath, folderId, remoteName });
+      if (uploadImpl) return uploadImpl({ drive, filePath, folderId, remoteName });
+      fileCounter += 1;
+      return { id: `uploaded-file-${fileCounter}`, name: remoteName, webViewLink: 'https://drive.example/file' };
+    },
+    pruneFolder: async (drive, folderId, keepFiles, options = {}) => {
+      calls.prunes.push({ drive, folderId, keepFiles, options });
+      if (pruneImpl) return pruneImpl({ drive, folderId, keepFiles, options });
+      return { deleted: 0, kept: existingFiles.length, errors: [] };
+    },
+  };
+
+  return { deps, calls };
+}
+
+test('first check (latest) uploads only the newest existing video and seeds the rest', async () => {
+  const w = makeWatcher({ keepFiles: 3 });
+  const entries = [entry(C, 100), entry(A, 300), entry(B, 200)];
+  const { deps, calls } = makeDeps({ entries });
+
+  const result = await runWatcherCheck(w.id, deps);
+
+  assert.equal(result.uploaded.length, 1);
+  assert.equal(result.uploaded[0].videoId, A);
+  assert.equal(calls.downloads.length, 1);
+  // A playlist parameter on the listing URL must not reach the downloader.
+  assert.equal(calls.downloads[0].url, `https://www.youtube.com/watch?v=${A}`);
+  assert.equal(calls.dates.length, 0, 'first check must not apply the creation-date cutoff');
+
+  const afterW = watchers.getWatcher(w.id);
+  assert.equal(afterW.seeded, true);
+  for (const id of [A, B, C]) assert.ok(afterW.seenVideoIds.includes(id));
+  assert.equal(afterW.uploadLog.length, 1);
+  assert.equal(afterW.uploadLog[0].videoId, A);
+});
+
+test('first check (future) only seeds and never calls YouTube download or Drive', async () => {
+  const w = makeWatcher({ initialMode: 'future' });
+  const { deps, calls } = makeDeps({
+    entries: [entry(A, 300), entry(B, 200)],
+    filteredLiveIds: [C],
+  });
+
+  const result = await runWatcherCheck(w.id, deps);
+
+  assert.equal(result.seeded, true);
+  assert.equal(result.uploaded.length, 0);
+  assert.equal(calls.downloads.length, 0);
+  assert.equal(calls.lists, 0);
+
+  const afterW = watchers.getWatcher(w.id);
+  assert.equal(afterW.seeded, true);
+  for (const id of [A, B, C]) assert.ok(afterW.seenVideoIds.includes(id));
+});
+
+test('normal check uploads only the newest keepFiles unseen videos and marks the backlog seen', async () => {
+  const w = makeWatcher({ keepFiles: 2 });
+  watchers.markSeeded(w.id, []);
+  const entries = [entry(C, 300), entry(E, 100), entry(A, 500), entry(D, 200), entry(B, 400)];
+  const { deps, calls } = makeDeps({ entries });
+
+  const result = await runWatcherCheck(w.id, deps);
+
+  assert.equal(result.uploaded.length, 2);
+  assert.equal(result.skippedBacklog, 3);
+  assert.deepEqual(
+    calls.downloads.map((d) => d.url),
+    [`https://www.youtube.com/watch?v=${A}`, `https://www.youtube.com/watch?v=${B}`],
+  );
+  const afterW = watchers.getWatcher(w.id);
+  for (const id of [A, B, C, D, E]) assert.ok(afterW.seenVideoIds.includes(id));
+});
+
+test('existing Drive files suppress re-downloads; the new upload is protected from pruning', async () => {
+  const w = makeWatcher({ keepFiles: 2 });
+  watchers.markSeeded(w.id, []);
+  const existingFiles = [
+    {
+      id: 'old-file',
+      name: `${A} - previous upload.mp4`,
+      mimeType: 'video/mp4',
+      createdTime: '2026-01-01T00:00:00Z',
+    },
+  ];
+  const { deps, calls } = makeDeps({
+    entries: [entry(A, 300), entry(B, 200)],
+    existingFiles,
+    pruneImpl: () => ({ deleted: 1, kept: 2, errors: [] }),
+  });
+
+  const result = await runWatcherCheck(w.id, deps);
+
+  assert.equal(result.skippedExisting, 1);
+  assert.equal(result.uploaded.length, 1);
+  assert.equal(calls.downloads.length, 1);
+  assert.equal(calls.downloads[0].url, `https://www.youtube.com/watch?v=${B}`);
+  assert.equal(result.pruned, 1);
+  const pruneCall = calls.prunes.find((p) => p.options.protectedFileIds);
+  assert.deepEqual(pruneCall.options.protectedFileIds, ['uploaded-file-1']);
+  assert.equal(calls.uploads.length, 1);
+});
+
+test('a failed first upload leaves the watcher unseeded and retries on the first-check path', async () => {
+  const w = makeWatcher({ keepFiles: 2 });
+  const entries = [entry(A, 300), entry(B, 200), entry(C, 100)];
+  let fail = true;
+
+  const first = makeDeps({
+    entries,
+    uploadImpl: async () => {
+      if (fail) throw new Error('simulated quota error');
+      return { id: 'uploaded-file-ok', name: 'retry-ok.mp4' };
+    },
+  });
+  const result1 = await runWatcherCheck(w.id, first.deps);
+  assert.equal(result1.failed.length, 1);
+  let afterW = watchers.getWatcher(w.id);
+  assert.equal(afterW.seeded, false);
+  assert.ok(!afterW.seenVideoIds.includes(A));
+  assert.ok(afterW.seenVideoIds.includes(B));
+  assert.ok(afterW.seenVideoIds.includes(C));
+
+  fail = false;
+  const second = makeDeps({ entries });
+  const result2 = await runWatcherCheck(w.id, second.deps);
+  assert.equal(result2.uploaded.length, 1);
+  assert.equal(result2.uploaded[0].videoId, A);
+  assert.equal(second.calls.dates.length, 0, 'retry of the first-check path must bypass the date cutoff');
+  afterW = watchers.getWatcher(w.id);
+  assert.equal(afterW.seeded, true);
+});
+
+test('only the newest tracked window is considered, so old back-catalogue entries cannot resurface', async () => {
+  const cap = watchers.TRACKED_ENTRIES_CAP;
+  const ids = Array.from({ length: cap + 1 }, (_, i) => String(i).padStart(11, '0'));
+  const entries = ids.map((id, i) => entry(id, 1_000_000 - i));
+  const w = makeWatcher({ keepFiles: 2 });
+
+  const first = makeDeps({ entries });
+  const result1 = await runWatcherCheck(w.id, first.deps);
+  assert.equal(result1.uploaded.length, 1);
+  assert.equal(result1.uploaded[0].videoId, ids[0]);
+
+  const afterFirst = watchers.getWatcher(w.id);
+  assert.equal(afterFirst.seenVideoIds.length, cap);
+  assert.ok(!afterFirst.seenVideoIds.includes(ids[cap]), 'oldest entry is outside the tracked window');
+
+  const second = makeDeps({ entries });
+  const result2 = await runWatcherCheck(w.id, second.deps);
+  assert.equal(result2.new, 0);
+  assert.equal(result2.uploaded.length, 0);
+  assert.equal(second.calls.downloads.length, 0);
+});
+
+test('channel creation-date cutoff skips older candidates; playlist watchers do not apply it', async () => {
+  const channel = makeWatcher({ type: 'channel', keepFiles: 2 });
+  watchers.markSeeded(channel.id, []);
+  const channelDeps = makeDeps({
+    entries: [entry(A, 300), entry(B, 200)],
+    fetchDateImpl: (url) => (url.includes(A) ? '20000101' : '29990101'),
+  });
+  const channelResult = await runWatcherCheck(channel.id, channelDeps.deps);
+  assert.equal(channelResult.skippedByDate, 1);
+  assert.equal(channelResult.uploaded.length, 1);
+  assert.equal(channelDeps.calls.downloads[0].url, `https://www.youtube.com/watch?v=${B}`);
+
+  const playlist = makeWatcher({
+    type: 'playlist',
+    sourceUrl: 'https://www.youtube.com/playlist?list=PL123',
+    keepFiles: 2,
+  });
+  watchers.markSeeded(playlist.id, []);
+  const playlistDeps = makeDeps({
+    entries: [entry(A, 300), entry(B, 200)],
+    fetchDateImpl: () => '20000101',
+  });
+  const playlistResult = await runWatcherCheck(playlist.id, playlistDeps.deps);
+  assert.equal(playlistResult.skippedByDate, 0);
+  assert.equal(playlistDeps.calls.dates.length, 0);
+  assert.equal(playlistResult.uploaded.length, 2);
+});
+
+test('an over-full folder is not pruned when the new upload fails (quota safety)', async () => {
+  const w = makeWatcher({ keepFiles: 2 });
+  watchers.markSeeded(w.id, [A]);
+  watchers.setDriveFolder(w.id, { id: 'folder-1', name: 'test', webViewLink: 'https://drive.example/folder-1' });
+  const existingFiles = [
+    { id: 'f1', name: 'one.mp4', mimeType: 'video/mp4', createdTime: '2026-01-01T00:00:00Z' },
+    { id: 'f2', name: 'two.mp4', mimeType: 'video/mp4', createdTime: '2026-01-02T00:00:00Z' },
+    { id: 'f3', name: 'three.mp4', mimeType: 'video/mp4', createdTime: '2026-01-03T00:00:00Z' },
+    { id: 'f4', name: 'four.mp4', mimeType: 'video/mp4', createdTime: '2026-01-04T00:00:00Z' },
+  ];
+  const { deps, calls } = makeDeps({
+    entries: [entry(B, 200)],
+    existingFiles,
+    uploadImpl: async () => { throw new Error('GOOGLE_DRIVE_QUOTA_EXCEEDED'); },
+  });
+
+  const result = await runWatcherCheck(w.id, deps);
+
+  assert.equal(result.failed.length, 1);
+  assert.equal(result.uploaded.length, 0);
+  assert.equal(result.pruned, 0);
+  assert.equal(calls.prunes.length, 0, 'old files must survive a failed upload');
+});
+
+test('an idle check still prunes an over-full watcher Drive folder', async () => {
+  const w = makeWatcher({ keepFiles: 2 });
+  watchers.markSeeded(w.id, [A]);
+  watchers.setDriveFolder(w.id, { id: 'folder-1', name: 'test', webViewLink: 'https://drive.example/folder-1' });
+  const existingFiles = [
+    { id: 'f1', name: 'one.mp4', mimeType: 'video/mp4', createdTime: '2026-01-01T00:00:00Z' },
+    { id: 'f2', name: 'two.mp4', mimeType: 'video/mp4', createdTime: '2026-01-02T00:00:00Z' },
+    { id: 'f3', name: 'three.mp4', mimeType: 'video/mp4', createdTime: '2026-01-03T00:00:00Z' },
+    { id: 'f4', name: 'four.mp4', mimeType: 'video/mp4', createdTime: '2026-01-04T00:00:00Z' },
+  ];
+  const { deps, calls } = makeDeps({
+    entries: [entry(A, 100)],
+    existingFiles,
+    pruneImpl: () => ({ deleted: 2, kept: 2, errors: [] }),
+  });
+
+  const result = await runWatcherCheck(w.id, deps);
+
+  assert.equal(result.uploaded.length, 0);
+  assert.equal(result.pruned, 2);
+  assert.equal(calls.downloads.length, 0);
+  assert.equal(calls.prunes.length, 1);
+  assert.equal(calls.prunes[0].keepFiles, 2);
+  assert.equal(watchers.getWatcher(w.id).driveFileCount, 2);
+});

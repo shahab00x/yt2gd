@@ -13,6 +13,7 @@ import { renderDashboard } from './views/dashboard.js';
 import { renderSettings } from './views/settings.js';
 import { renderBastyon } from './views/bastyon.js';
 import { renderBastyonAuto } from './views/bastyon-auto.js';
+import { renderGdriveAuto } from './views/gdrive-auto.js';
 
 let currentUser = null;
 
@@ -39,6 +40,10 @@ function navigate(view) {
   }
   if (view === 'bastyon-auto') {
     renderBastyonAuto(currentUser, navigate);
+    return;
+  }
+  if (view === 'gdrive-auto') {
+    renderGdriveAuto(currentUser, navigate);
     return;
   }
   if (view === 'settings') {

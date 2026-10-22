@@ -10,7 +10,9 @@ import transferRoutes from './routes/transfer.js';
 import systemRoutes from './routes/system.js';
 import bastyonRoutes from './routes/bastyon.js';
 import bastyonWatchersRoutes from './routes/bastyon-watchers.js';
+import gdriveWatchersRoutes from './routes/gdrive-watchers.js';
 import { startWatcherScheduler } from './services/bastyon/scheduler.js';
+import { startGdriveWatcherScheduler } from './services/gdrive-auto/scheduler.js';
 
 import { exec } from 'child_process';
 
@@ -42,6 +44,7 @@ app.use('/api/transfer', transferRoutes);
 app.use('/api/system', systemRoutes);
 app.use('/api/bastyon', bastyonRoutes);
 app.use('/api/bastyon/watchers', bastyonWatchersRoutes);
+app.use('/api/gdrive/watchers', gdriveWatchersRoutes);
 
 // Serve the Vite production build (when running in production)
 const clientDistPath = join(__dirname, '../client/dist');
@@ -67,6 +70,9 @@ clearTmp();
 
 // Start the Bastyon Auto-Upload scheduler (channel/playlist watchers)
 startWatcherScheduler();
+
+// Start the Google Drive Auto scheduler (channel/playlist → Drive folders)
+startGdriveWatcherScheduler();
 
 // Schedule daily automatic yt-dlp update (every 24 hours)
 const UPDATE_INTERVAL = 24 * 60 * 60 * 1000;
