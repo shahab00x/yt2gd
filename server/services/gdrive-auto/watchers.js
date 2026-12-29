@@ -14,10 +14,11 @@ import { DRIVE_DATA_DIR as DATA_DIR } from '../runtime-paths.js';
  * selected per check. The stored Drive file count describes the folder.
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import {
+  addSeenIds, createWatcherRepository, findWatcherJob, initialWatcherState, recordWatcherSuccess, resetBaseline,
+} from '../watchers/repository.js';
 import { AUDIO_LANGUAGES } from '../downloader.js';
 import { normalizeSourceUrl } from '../bastyon/watchers.js';
 import { sanitizeDriveFolderName } from './helpers.js';
@@ -53,12 +54,7 @@ export const INITIAL_MODES = ['latest', 'future'];
 export const CHANNEL_VIDEO_TABS = ['videos', 'shorts', 'streams', 'live'];
 export const POLL_GUARD = { minHistory: 20, minRatio: 0.5 };
 
-// YouTube playlists cap at 5k items. The scheduler only considers the newest
-// TRACKED_ENTRIES_CAP listing entries, while the persisted seen list has extra
-// headroom for live/upcoming ids and future uploads.
-export const TRACKED_ENTRIES_CAP = 10000;
-export const SEEN_IDS_CAP = 12000;
-const MAX_LOG_ENTRIES = 200;
+const LEGACY_SEEN_CAP = 12000;
 const MAX_RECENT_ERRORS = 20;
 
 export class WatcherValidationError extends Error {
@@ -69,29 +65,16 @@ export class WatcherValidationError extends Error {
   }
 }
 
-function ensureDataDir() {
-  if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
-}
+const repository = createWatcherRepository({
+  path: WATCHERS_PATH, playlistAddAt: 'start', legacyCap: LEGACY_SEEN_CAP,
+});
 
-function loadWatchers() {
-  ensureDataDir();
-  if (!existsSync(WATCHERS_PATH)) return { watchers: [] };
-  try {
-    const parsed = JSON.parse(readFileSync(WATCHERS_PATH, 'utf-8'));
-    if (!parsed || !Array.isArray(parsed.watchers)) return { watchers: [] };
-    return parsed;
-  } catch (e) {
-    console.error('Failed to parse gdrive-watchers.json', e.message);
-    return { watchers: [] };
-  }
-}
+export const prepareWatchers = repository.prepare;
+export const mutateWatcher = repository.mutateWatcher;
+export const deleteWatcher = repository.remove;
 
-function saveWatchers(data) {
-  ensureDataDir();
-  // Atomic write: a crash mid-save must not corrupt the watcher store.
-  const tmpPath = `${WATCHERS_PATH}.tmp`;
-  writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
-  renameSync(tmpPath, WATCHERS_PATH);
+export function findJob(id, videoId, revision) {
+  return findWatcherJob(getWatcher(id), videoId, revision);
 }
 
 function isYouTubeHost(hostname) {
@@ -213,7 +196,7 @@ export function validateWatcherInput(data, { partial = false } = {}) {
 export function isFolderNameTaken(folderName, excludeId = null) {
   const target = sanitizeDriveFolderName(folderName).toLowerCase();
   if (!target) return false;
-  return loadWatchers().watchers.some((w) => {
+  return repository.read().watchers.some((w) => {
     if (excludeId && w.id === excludeId) return false;
     const existing = sanitizeDriveFolderName(w.folderName || w.name).toLowerCase();
     return existing === target;
@@ -238,6 +221,11 @@ export function toSummary(w) {
     initialMode: w.initialMode || WATCHER_DEFAULTS.initialMode,
     enabled: w.enabled,
     seeded: w.seeded,
+    configVersion: w.configVersion ?? 1,
+    sourceRevision: w.sourceRevision ?? 1,
+    baselineStatus: w.baselineStatus || (w.seeded ? 'ready' : 'awaiting'),
+    baselineAt: w.baselineAt ?? null,
+    lastSuccessAt: w.lastSuccessAt ?? null,
     seenCount: (w.seenVideoIds || []).length,
     uploadsCount: log.length,
     lastUploadAt: last?.at || 0,
@@ -248,7 +236,7 @@ export function toSummary(w) {
     driveFileCount: Number(w.driveFileCount) || 0,
     lastEntryCount: w.lastEntryCount || 0,
     maxEntriesSeen: w.maxEntriesSeen || 0,
-    recentErrors: w.recentErrors || [],
+    recentErrors: (w.recentErrors || []).slice(0, MAX_RECENT_ERRORS),
     lastCheckAt: w.lastCheckAt || 0,
     lastStatus: w.lastStatus || 'never',
     lastError: w.lastError || '',
@@ -259,12 +247,12 @@ export function toSummary(w) {
 
 /** Full list (summaries) or raw records. */
 export function listWatchers({ summaries = true } = {}) {
-  const { watchers } = loadWatchers();
+  const { watchers } = repository.read();
   return summaries ? watchers.map(toSummary) : watchers;
 }
 
 export function getWatcher(id) {
-  return loadWatchers().watchers.find((w) => w.id === id) || null;
+  return repository.read().watchers.find((w) => w.id === id) || null;
 }
 
 export function createWatcher(data) {
@@ -272,9 +260,9 @@ export function createWatcher(data) {
   if (isFolderNameTaken(clean.folderName)) {
     throw new WatcherValidationError(`A watcher already uses the folder "${clean.folderName}". Pick a unique name.`);
   }
-  const store = loadWatchers();
   const now = Date.now();
   const watcher = {
+    ...initialWatcherState('start'),
     id: `gdwatch_${now}_${randomUUID().slice(0, 8)}`,
     type: clean.type,
     name: clean.name,
@@ -292,7 +280,6 @@ export function createWatcher(data) {
     driveFolderUrl: '',
     driveFileCount: 0,
     seeded: false,
-    seenVideoIds: [],
     uploadLog: [],
     recentErrors: [],
     lastEntryCount: 0,
@@ -303,33 +290,29 @@ export function createWatcher(data) {
     createdAt: now,
     updatedAt: now,
   };
-  store.watchers.unshift(watcher);
-  saveWatchers(store);
+  repository.mutate(store => { store.watchers.unshift(watcher); });
   return watcher;
 }
 
-export function updateWatcher(id, patch) {
-  const clean = validateWatcherInput(patch, { partial: true });
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  if (clean.folderName && isFolderNameTaken(clean.folderName, id)) {
-    throw new WatcherValidationError(`A watcher already uses the folder "${clean.folderName}". Pick a unique name.`);
-  }
-  Object.assign(watcher, clean, { updatedAt: Date.now() });
-  saveWatchers(store);
-  return watcher;
-}
-
-export function deleteWatcher(id) {
-  const store = loadWatchers();
-  const before = store.watchers.length;
-  store.watchers = store.watchers.filter((w) => w.id !== id);
-  if (store.watchers.length !== before) {
-    saveWatchers(store);
-    return true;
-  }
-  return false;
+export function updateWatcher(id, patch, { operator = true } = {}) {
+  return mutateWatcher(id, watcher => {
+    const data = { ...patch };
+    if (data.sourceUrl !== undefined || data.type !== undefined) {
+      data.type ??= watcher.type;
+      data.sourceUrl ??= watcher.sourceUrl;
+    }
+    const clean = validateWatcherInput(data, { partial: true });
+    const previousSource = normalizeSourceUrl(watcher.type, watcher.sourceUrl);
+    if (clean.sourceUrl !== undefined && (clean.type !== watcher.type || clean.sourceUrl !== previousSource)) {
+      resetBaseline(watcher);
+    } else if (operator) {
+      watcher.configVersion++;
+    }
+    if (clean.folderName && isFolderNameTaken(clean.folderName, id)) {
+      throw new WatcherValidationError(`A watcher already uses the folder "${clean.folderName}". Pick a unique name.`);
+    }
+    Object.assign(watcher, clean);
+  });
 }
 
 /** Whether a scheduled tick should run this watcher now. */
@@ -341,28 +324,21 @@ export function isDue(watcher, now = Date.now()) {
 
 /** Record a check outcome and bump lastCheckAt. */
 export function recordCheck(id, status, error = '') {
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  watcher.lastCheckAt = Date.now();
-  watcher.lastStatus = status;
-  watcher.lastError = String(error || '');
-  watcher.updatedAt = Date.now();
-  saveWatchers(store);
-  return watcher;
+  return mutateWatcher(id, watcher => {
+    const errText = String(error || '');
+    watcher.lastCheckAt = Date.now();
+    watcher.lastStatus = status;
+    watcher.lastError = errText;
+  });
 }
 
 /** Record a successful poll's entry count and track the historical maximum. */
 export function updatePollStats(id, entryCount) {
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  const n = Number(entryCount) || 0;
-  watcher.lastEntryCount = n;
-  watcher.maxEntriesSeen = Math.max(watcher.maxEntriesSeen || 0, n);
-  watcher.updatedAt = Date.now();
-  saveWatchers(store);
-  return watcher;
+  return mutateWatcher(id, watcher => {
+    const n = Number(entryCount) || 0;
+    watcher.lastEntryCount = n;
+    watcher.maxEntriesSeen = Math.max(watcher.maxEntriesSeen || 0, n);
+  });
 }
 
 /** True when a poll looks throttled/truncated compared with history. */
@@ -373,49 +349,34 @@ export function isSuspiciouslySmall(watcher, entryCount) {
 
 /** First-run seeding: remember current ids WITHOUT uploading. */
 export function markSeeded(id, videoIds) {
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  watcher.seenVideoIds = uniqueCapped([...(watcher.seenVideoIds || []), ...videoIds]);
-  watcher.seeded = true;
-  watcher.updatedAt = Date.now();
-  saveWatchers(store);
-  return watcher;
+  return mutateWatcher(id, watcher => {
+    if (watcher.baselineStatus === 'review') return false;
+    addSeenIds(watcher, videoIds);
+    watcher.seeded = true;
+    watcher.baselineStatus = 'ready';
+    watcher.baselineAt ??= Date.now();
+  });
 }
 
 /** Remember evaluated video ids (success or deliberate skip — never retry silently). */
 export function markSeen(id, videoIds) {
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  watcher.seenVideoIds = uniqueCapped([...(watcher.seenVideoIds || []), ...videoIds]);
-  watcher.updatedAt = Date.now();
-  saveWatchers(store);
-  return watcher;
+  return mutateWatcher(id, watcher => addSeenIds(watcher, videoIds));
 }
 
 /** Store the resolved Drive folder (id/name/link) for this watcher. */
 export function setDriveFolder(id, folder) {
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  watcher.driveFolderId = folder.id || '';
-  watcher.driveFolderName = folder.name || '';
-  watcher.driveFolderUrl = folder.webViewLink || (folder.id ? `https://drive.google.com/drive/folders/${folder.id}` : '');
-  watcher.updatedAt = Date.now();
-  saveWatchers(store);
-  return watcher;
+  return mutateWatcher(id, watcher => {
+    watcher.driveFolderId = folder.id || '';
+    watcher.driveFolderName = folder.name || '';
+    watcher.driveFolderUrl = folder.webViewLink || (folder.id ? `https://drive.google.com/drive/folders/${folder.id}` : '');
+  });
 }
 
 /** Persist the number of files observed in the Drive folder. */
 export function updateDriveFileCount(id, count) {
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  watcher.driveFileCount = Math.max(0, Number(count) || 0);
-  watcher.updatedAt = Date.now();
-  saveWatchers(store);
-  return watcher;
+  return mutateWatcher(id, watcher => {
+    watcher.driveFileCount = Math.max(0, Number(count) || 0);
+  });
 }
 
 /** Log a successful auto-upload (newest last). */
@@ -428,38 +389,17 @@ export function logUpload(id, {
   warning = '',
   at = Date.now(),
 }) {
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  watcher.uploadLog = [
-    ...(watcher.uploadLog || []),
-    {
-      videoId,
-      fileId,
-      fileName,
-      title,
-      size: Number(size) || 0,
-      warning: String(warning || ''),
-      at: Number(at) || Date.now(),
-    },
-  ].slice(-MAX_LOG_ENTRIES);
-  watcher.updatedAt = Date.now();
-  saveWatchers(store);
-  return watcher;
+  return mutateWatcher(id, watcher => recordWatcherSuccess(watcher, {
+    videoId, fileId, fileName, title, size: Number(size) || 0,
+    warning: String(warning || ''), at: Number(at) || Date.now(),
+  }));
 }
 
 /** Keep the last N failures visible for the UI. */
 export function recordFailure(id, { videoId = '', error = '' }) {
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  watcher.recentErrors = [
-    { videoId, error: String(error || ''), at: Date.now() },
-    ...(watcher.recentErrors || []),
-  ].slice(0, MAX_RECENT_ERRORS);
-  watcher.updatedAt = Date.now();
-  saveWatchers(store);
-  return watcher;
+  return mutateWatcher(id, watcher => {
+    watcher.recentErrors.unshift({ videoId, error: String(error || ''), at: Date.now() });
+  });
 }
 
 /** Recent upload history for the detail view (newest first). */
@@ -469,37 +409,7 @@ export function getUploadLog(id, limit = 50) {
   return [...(watcher.uploadLog || [])].reverse().slice(0, limit);
 }
 
-/**
- * Reset a watcher's history (seen ids, seed flag, upload log, recent errors)
- * while keeping its configuration and Drive folder. The next check re-learns
- * existing videos; deterministic Drive file names prevent re-uploading files
- * that are still present.
- */
+/** Start a new source revision while retaining previous outcomes and quota. */
 export function resetHistory(id) {
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  watcher.seenVideoIds = [];
-  watcher.seeded = false;
-  watcher.uploadLog = [];
-  watcher.recentErrors = [];
-  watcher.lastStatus = 'never';
-  watcher.lastError = '';
-  watcher.lastCheckAt = 0;
-  watcher.lastEntryCount = 0;
-  watcher.maxEntriesSeen = 0;
-  watcher.updatedAt = Date.now();
-  saveWatchers(store);
-  return watcher;
-}
-
-function uniqueCapped(ids) {
-  const seen = new Set();
-  const out = [];
-  for (const id of ids) {
-    if (typeof id !== 'string' || !id || seen.has(id)) continue;
-    seen.add(id);
-    out.push(id);
-  }
-  return out.slice(-SEEN_IDS_CAP);
+  return mutateWatcher(id, resetBaseline);
 }

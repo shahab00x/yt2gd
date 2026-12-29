@@ -22,7 +22,7 @@ const WATCHERS_FILE = join(DATA_DIR, 'gdrive-watchers.json');
 let seq = 0;
 
 beforeEach(() => {
-  rmSync(WATCHERS_FILE, { force: true });
+  writeFileSync(WATCHERS_FILE, '{"schemaVersion":2,"watchers":[]}');
 });
 
 after(() => {
@@ -232,9 +232,8 @@ test('a failed first upload leaves the watcher unseeded and retries on the first
   assert.equal(afterW.seeded, true);
 });
 
-test('only the newest tracked window is considered, so old back-catalogue entries cannot resurface', async () => {
-  const cap = watchers.TRACKED_ENTRIES_CAP;
-  const ids = Array.from({ length: cap + 1 }, (_, i) => String(i).padStart(11, '0'));
+test('a listing beyond the old cap retains all seen IDs through an identical poll', async () => {
+  const ids = Array.from({ length: 12001 }, (_, i) => String(i).padStart(11, '0'));
   const entries = ids.map((id, i) => entry(id, 1_000_000 - i));
   const w = makeWatcher({ keepFiles: 2 });
 
@@ -244,8 +243,8 @@ test('only the newest tracked window is considered, so old back-catalogue entrie
   assert.equal(result1.uploaded[0].videoId, ids[0]);
 
   const afterFirst = watchers.getWatcher(w.id);
-  assert.equal(afterFirst.seenVideoIds.length, cap);
-  assert.ok(!afterFirst.seenVideoIds.includes(ids[cap]), 'oldest entry is outside the tracked window');
+  assert.equal(afterFirst.seenVideoIds.length, ids.length);
+  assert.ok(afterFirst.seenVideoIds.includes(ids.at(-1)));
 
   const second = makeDeps({ entries });
   const result2 = await runWatcherCheck(w.id, second.deps);

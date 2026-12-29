@@ -1,25 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { compatible, fullHash } from './journal.js';
-import { CODE_ROOT, DATA_DIR, DRIVE_DATA_DIR } from '../runtime-paths.js';
+import { CODE_ROOT } from '../runtime-paths.js';
 import { loadSettings } from '../settings.js';
 import { getTransfers } from '../store.js';
 import { loadStore } from '../bastyon/accounts.js';
 import { listDrafts } from '../bastyon/drafts.js';
 
-function readStore(path, check) {
-  let content;
-  try {
-    content = readFileSync(path, 'utf8');
-  } catch (err) {
-    if (err.code === 'ENOENT') return;
-    throw err;
-  }
-  const value = JSON.parse(content);
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !check(value)) {
-    throw new Error('An application store is incompatible.');
-  }
-}
+import { listWatchers as listBastyonWatchers } from '../bastyon/watchers.js';
+import { listWatchers as listDriveWatchers } from '../gdrive-auto/watchers.js';
 
 export function validateStartup() {
   const dist = join(CODE_ROOT, 'client/dist');
@@ -32,8 +21,8 @@ export function validateStartup() {
   getTransfers();
   loadStore();
   listDrafts();
-  readStore(join(DATA_DIR, 'bastyon-watchers.json'), v => Array.isArray(v.watchers));
-  readStore(join(DRIVE_DATA_DIR, 'gdrive-watchers.json'), v => Array.isArray(v.watchers));
+  listBastyonWatchers({ summaries: false });
+  listDriveWatchers({ summaries: false });
 
   const manifest = JSON.parse(readFileSync(join(CODE_ROOT, 'server/services/deployment/contract.json'), 'utf8'));
   if (!compatible(manifest)) throw new Error('The release launcher or storage format is incompatible.');

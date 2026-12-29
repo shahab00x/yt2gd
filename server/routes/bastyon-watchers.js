@@ -101,9 +101,8 @@ router.post('/:id/check', trackWork(async (req, res) => {
 }));
 
 /**
- * POST /api/bastyon/watchers/:id/reset — clear seen history, upload log and
- * errors (configuration is kept). The next check reseeds from the current
- * source state without uploading, then monitoring resumes.
+ * POST /api/bastyon/watchers/:id/reset — begin a fresh baseline and preserve
+ * quota and past outcomes.
  */
 router.post('/:id/reset', (req, res) => {
   const reset = watchers.resetHistory(req.params.id);

@@ -8,15 +8,16 @@ import { DATA_DIR } from '../runtime-paths.js';
  *
  * Dedup: `seenVideoIds` persists every evaluated video id, so a video is
  * never uploaded twice (playlists that only grow are safe).
- * Rate limit: `uploadLog` timestamps enforce a per-watcher rolling 24h cap.
+ * Quota events account for successful uploads independently of display history.
  * First check after creation only SEEDS `seenVideoIds` (existing videos are
  * skipped — only future uploads are picked up).
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import {
+  addSeenIds, createWatcherRepository, findWatcherJob, initialWatcherState, recordWatcherSuccess, resetBaseline,
+} from '../watchers/repository.js';
 import { AUDIO_LANGUAGES } from '../downloader.js';
 
 const WATCHERS_PATH = join(DATA_DIR, 'bastyon-watchers.json');
@@ -51,8 +52,7 @@ export const CHANNEL_VIDEO_TABS = ['videos', 'shorts', 'streams', 'live'];
 /** Thin-poll guard: abort checks returning less than this ratio of the historical max (with a floor). */
 export const POLL_GUARD = { minHistory: 20, minRatio: 0.5 };
 
-const MAX_SEEN_IDS = 2000;
-const MAX_LOG_ENTRIES = 200;
+const LEGACY_SEEN_CAP = 2000;
 const MAX_RECENT_ERRORS = 20;
 /** Platform post tag limit — applies to default tags and the merged total. */
 export const MAX_TAGS = 15;
@@ -67,26 +67,16 @@ export class WatcherValidationError extends Error {
   }
 }
 
-function ensureDataDir() {
-  if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
-}
+const repository = createWatcherRepository({
+  path: WATCHERS_PATH, playlistAddAt: 'end', legacyCap: LEGACY_SEEN_CAP,
+});
 
-function loadWatchers() {
-  ensureDataDir();
-  if (!existsSync(WATCHERS_PATH)) return { watchers: [] };
-  try {
-    const parsed = JSON.parse(readFileSync(WATCHERS_PATH, 'utf-8'));
-    if (!parsed || !Array.isArray(parsed.watchers)) return { watchers: [] };
-    return parsed;
-  } catch (e) {
-    console.error('Failed to parse bastyon-watchers.json', e.message);
-    return { watchers: [] };
-  }
-}
+export const prepareWatchers = repository.prepare;
+export const mutateWatcher = repository.mutateWatcher;
+export const deleteWatcher = repository.remove;
 
-function saveWatchers(data) {
-  ensureDataDir();
-  writeFileSync(WATCHERS_PATH, JSON.stringify(data, null, 2), 'utf-8');
+export function findJob(id, videoId, revision) {
+  return findWatcherJob(getWatcher(id), videoId, revision);
 }
 
 function isYouTubeHost(hostname) {
@@ -285,11 +275,16 @@ export function toSummary(w) {
     enabled: w.enabled,
     defaultTags: w.defaultTags || [],
     seeded: w.seeded,
+    configVersion: w.configVersion ?? 1,
+    sourceRevision: w.sourceRevision ?? 1,
+    baselineStatus: w.baselineStatus || (w.seeded ? 'ready' : 'awaiting'),
+    baselineAt: w.baselineAt ?? null,
+    lastSuccessAt: w.lastSuccessAt ?? null,
     seenCount: (w.seenVideoIds || []).length,
     uploadsInWindow: uploadsInWindow(w),
     lastEntryCount: w.lastEntryCount || 0,
     maxEntriesSeen: w.maxEntriesSeen || 0,
-    recentErrors: w.recentErrors || [],
+    recentErrors: (w.recentErrors || []).slice(0, MAX_RECENT_ERRORS),
     lastCheckAt: w.lastCheckAt || 0,
     lastStatus: w.lastStatus || 'never',
     lastError: w.lastError || '',
@@ -300,19 +295,19 @@ export function toSummary(w) {
 
 /** Full list (summaries) or raw records. */
 export function listWatchers({ summaries = true } = {}) {
-  const { watchers } = loadWatchers();
+  const { watchers } = repository.read();
   return summaries ? watchers.map(toSummary) : watchers;
 }
 
 export function getWatcher(id) {
-  return loadWatchers().watchers.find((w) => w.id === id) || null;
+  return repository.read().watchers.find((w) => w.id === id) || null;
 }
 
 export function createWatcher(data) {
   const clean = validateWatcherInput(data, { partial: false });
-  const store = loadWatchers();
   const now = Date.now();
   const watcher = {
+    ...initialWatcherState('end'),
     id: `watch_${now}_${randomUUID().slice(0, 8)}`,
     type: clean.type,
     name: clean.name,
@@ -328,7 +323,6 @@ export function createWatcher(data) {
     enabled: clean.enabled ?? WATCHER_DEFAULTS.enabled,
     defaultTags: clean.defaultTags || [],
     seeded: false,
-    seenVideoIds: [],
     uploadLog: [],
     recentErrors: [],
     lastEntryCount: 0,
@@ -339,44 +333,33 @@ export function createWatcher(data) {
     createdAt: now,
     updatedAt: now,
   };
-  store.watchers.unshift(watcher);
-  saveWatchers(store);
+  repository.mutate(store => { store.watchers.unshift(watcher); });
   return watcher;
 }
 
-export function updateWatcher(id, patch) {
-  const clean = validateWatcherInput(patch, { partial: true });
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  if (clean.accountId !== undefined && patch.accountName !== undefined) {
-    watcher.accountName = String(patch.accountName || '');
-  }
-  Object.assign(watcher, clean, { updatedAt: Date.now() });
-  saveWatchers(store);
-  return watcher;
+export function updateWatcher(id, patch, { operator = true } = {}) {
+  return mutateWatcher(id, watcher => {
+    const data = { ...patch };
+    if (data.sourceUrl !== undefined || data.type !== undefined) {
+      data.type ??= watcher.type;
+      data.sourceUrl ??= watcher.sourceUrl;
+    }
+    const clean = validateWatcherInput(data, { partial: true });
+    const previousSource = normalizeSourceUrl(watcher.type, watcher.sourceUrl);
+    if (clean.sourceUrl !== undefined && (clean.type !== watcher.type || clean.sourceUrl !== previousSource)) {
+      resetBaseline(watcher);
+    } else if (operator) {
+      watcher.configVersion++;
+    }
+    if (clean.accountId !== undefined && patch.accountName !== undefined) {
+      watcher.accountName = String(patch.accountName || '');
+    }
+    Object.assign(watcher, clean);
+  });
 }
 
-/** Update only the denormalized account name (used when accounts change). */
 export function setWatcherAccountName(id, accountName) {
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  watcher.accountName = String(accountName || '');
-  watcher.updatedAt = Date.now();
-  saveWatchers(store);
-  return watcher;
-}
-
-export function deleteWatcher(id) {
-  const store = loadWatchers();
-  const before = store.watchers.length;
-  store.watchers = store.watchers.filter((w) => w.id !== id);
-  if (store.watchers.length !== before) {
-    saveWatchers(store);
-    return true;
-  }
-  return false;
+  return mutateWatcher(id, watcher => { watcher.accountName = String(accountName || ''); });
 }
 
 /**
@@ -392,9 +375,9 @@ export function quotaWindowMs(watcher) {
 }
 
 /** Number of successful uploads in the trailing quota window. */
-export function uploadsInWindow(watcher) {
-  const cutoff = Date.now() - quotaWindowMs(watcher);
-  return (watcher.uploadLog || []).filter((e) => e && e.at > cutoff).length;
+export function uploadsInWindow(watcher, now = Date.now()) {
+  const cutoff = now - quotaWindowMs(watcher);
+  return (watcher.quotaEvents ?? watcher.uploadLog ?? []).filter((e) => e && e.at > cutoff).length;
 }
 
 export function remainingQuota(watcher) {
@@ -415,17 +398,13 @@ export function isDue(watcher, now = Date.now()) {
  * nothing changed, to avoid store churn on repeated identical skips.
  */
 export function recordCheck(id, status, error = '', { bumpCheck = true } = {}) {
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  const errText = String(error || '');
-  if (!bumpCheck && watcher.lastStatus === status && watcher.lastError === errText) return watcher;
-  if (bumpCheck) watcher.lastCheckAt = Date.now();
-  watcher.lastStatus = status;
-  watcher.lastError = errText;
-  watcher.updatedAt = Date.now();
-  saveWatchers(store);
-  return watcher;
+  return mutateWatcher(id, watcher => {
+    const errText = String(error || '');
+    if (!bumpCheck && watcher.lastStatus === status && watcher.lastError === errText) return false;
+    if (bumpCheck) watcher.lastCheckAt = Date.now();
+    watcher.lastStatus = status;
+    watcher.lastError = errText;
+  });
 }
 
 /**
@@ -434,15 +413,11 @@ export function recordCheck(id, status, error = '', { bumpCheck = true } = {}) {
  * seen state) so a post-reset partial poll can't poison a fresh seed.
  */
 export function updatePollStats(id, entryCount) {
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  const n = Number(entryCount) || 0;
-  watcher.lastEntryCount = n;
-  watcher.maxEntriesSeen = Math.max(watcher.maxEntriesSeen || 0, n);
-  watcher.updatedAt = Date.now();
-  saveWatchers(store);
-  return watcher;
+  return mutateWatcher(id, watcher => {
+    const n = Number(entryCount) || 0;
+    watcher.lastEntryCount = n;
+    watcher.maxEntriesSeen = Math.max(watcher.maxEntriesSeen || 0, n);
+  });
 }
 
 /**
@@ -457,47 +432,33 @@ export function isSuspiciouslySmall(watcher, entryCount) {
 
 /** First-run seeding: remember current ids WITHOUT uploading. */
 export function markSeeded(id, videoIds) {
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  watcher.seenVideoIds = uniqueCapped([...(watcher.seenVideoIds || []), ...videoIds]);
-  watcher.seeded = true;
-  watcher.updatedAt = Date.now();
-  saveWatchers(store);
-  return watcher;
+  return mutateWatcher(id, watcher => {
+    if (watcher.baselineStatus === 'review') return false;
+    addSeenIds(watcher, videoIds);
+    watcher.seeded = true;
+    watcher.baselineStatus = 'ready';
+    watcher.baselineAt ??= Date.now();
+  });
 }
 
 /** Remember evaluated video ids (success or permanent failure — never retry silently). */
 export function markSeen(id, videoIds) {
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  watcher.seenVideoIds = uniqueCapped([...(watcher.seenVideoIds || []), ...videoIds]);
-  watcher.updatedAt = Date.now();
-  saveWatchers(store);
-  return watcher;
+  return mutateWatcher(id, watcher => addSeenIds(watcher, videoIds));
 }
 
 /** Log a successful auto-upload (drives the rolling quota window; `at` override is for tests). */
 export function logUpload(id, { videoId, draftId = '', txid = '', title = '', warning = '', at = Date.now() }) {
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  watcher.uploadLog = [...(watcher.uploadLog || []), { videoId, draftId, txid, title, warning: String(warning || ''), at: Number(at) || Date.now() }].slice(-MAX_LOG_ENTRIES);
-  watcher.updatedAt = Date.now();
-  saveWatchers(store);
-  return watcher;
+  return mutateWatcher(id, watcher => recordWatcherSuccess(watcher, {
+    videoId, draftId, txid, title,
+    warning: String(warning || ''), at: Number(at) || Date.now(),
+  }));
 }
 
 /** Keep the last N failures visible for the UI (surfaced next to the watcher). */
 export function recordFailure(id, { videoId = '', error = '' }) {
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  watcher.recentErrors = [{ videoId, error: String(error || ''), at: Date.now() }, ...(watcher.recentErrors || [])].slice(0, MAX_RECENT_ERRORS);
-  watcher.updatedAt = Date.now();
-  saveWatchers(store);
-  return watcher;
+  return mutateWatcher(id, watcher => {
+    watcher.recentErrors.unshift({ videoId, error: String(error || ''), at: Date.now() });
+  });
 }
 
 /** Recent upload history for the detail view (newest first). */
@@ -507,35 +468,7 @@ export function getUploadLog(id, limit = 50) {
   return [...(watcher.uploadLog || [])].reverse().slice(0, limit);
 }
 
-/**
- * Reset a watcher's history (seen ids, seed flag, upload log, recent
- * errors) while KEEPING its configuration. The next check reseeds from the
- * current source state without uploading, then monitoring resumes. Use when
- * videos may have been missed (e.g. long vault-locked/server-down periods).
- */
+/** Start a new source revision while retaining previous outcomes and quota. */
 export function resetHistory(id) {
-  const store = loadWatchers();
-  const watcher = store.watchers.find((w) => w.id === id);
-  if (!watcher) return null;
-  watcher.seenVideoIds = [];
-  watcher.seeded = false;
-  watcher.uploadLog = [];
-  watcher.recentErrors = [];
-  watcher.lastStatus = 'never';
-  watcher.lastError = '';
-  watcher.lastCheckAt = 0;
-  watcher.updatedAt = Date.now();
-  saveWatchers(store);
-  return watcher;
-}
-
-function uniqueCapped(ids) {
-  const seen = new Set();
-  const out = [];
-  for (const id of ids) {
-    if (typeof id !== 'string' || !id || seen.has(id)) continue;
-    seen.add(id);
-    out.push(id);
-  }
-  return out.slice(-MAX_SEEN_IDS);
+  return mutateWatcher(id, resetBaseline);
 }

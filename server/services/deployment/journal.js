@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import format from './contract.json' with { type: 'json' };
 
-export const contract = Object.freeze({ launcher: 1, storage: 1 });
+export const contract = Object.freeze(format);
 export const fullHash = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export const terminal = new Set(['succeeded', 'failed', 'restored']);
 

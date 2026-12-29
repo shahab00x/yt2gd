@@ -139,6 +139,9 @@ export async function runWatcherCheck(watcherId, {
     throw err;
   }
   if (!watcher.enabled && reason === 'schedule') return { skipped: true, reason: 'disabled' };
+  if (watcher.baselineStatus === 'review') {
+    return { skipped: true, reason: 'baseline_review' };
+  }
 
   loadSettings();
   activeRuns.add(watcherId);
@@ -149,7 +152,7 @@ export async function runWatcherCheck(watcherId, {
     // 1. Self-heal bare channel URLs to the stable /videos tab.
     const normalizedUrl = watchers.normalizeSourceUrl(watcher.type, watcher.sourceUrl);
     if (normalizedUrl && normalizedUrl !== watcher.sourceUrl) {
-      watchers.updateWatcher(watcherId, { sourceUrl: normalizedUrl });
+      watchers.updateWatcher(watcherId, { sourceUrl: normalizedUrl }, { operator: false });
       watcher = watchers.getWatcher(watcherId);
       if (!watcher) throw Object.assign(new Error('Watcher was deleted during the check.'), { statusCode: 404 });
       console.log(`[GDrive Auto] Normalized source URL for "${watcher.name}" → ${normalizedUrl}`);
@@ -197,18 +200,13 @@ export async function runWatcherCheck(watcherId, {
       warnings: [],
     };
 
-    // Only the newest tracked window matters. Channel tabs are newest-first;
-    // playlists (max 5k items) fit entirely in this cap. This also prevents an
-    // old channel back-catalogue beyond the cap from resurfacing as "new".
-    const trackedEntries = entries.slice(0, watchers.TRACKED_ENTRIES_CAP);
-
     // 4. First check: seed future-only, or upload the newest existing video.
     if (!watcher.seeded) {
-      return await runFirstCheck(watcherId, watcher, trackedEntries, filteredLiveIds, deps, result, abortController.signal);
+      return await runFirstCheck(watcherId, watcher, entries, filteredLiveIds, deps, result, abortController.signal);
     }
 
     // 5. Preserve the existing per-check backlog limit during retention suspension.
-    const fresh = diffNewEntries(trackedEntries, new Set(watcher.seenVideoIds || []));
+    const fresh = diffNewEntries(entries, new Set(watcher.seenVideoIds || []));
     result.new = fresh.length;
     if (!fresh.length) {
       const house = await processEntries(watcherId, watcher, [], deps, result, abortController.signal);

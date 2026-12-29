@@ -9,6 +9,8 @@ import { migrateLegacySettings } from './services/settings.js';
 import { prepareTransfers } from './services/store.js';
 import { prepareAccounts } from './services/bastyon/accounts.js';
 import { prepareDrafts } from './services/bastyon/drafts.js';
+import { prepareWatchers as prepareBastyonWatchers } from './services/bastyon/watchers.js';
+import { prepareWatchers as prepareDriveWatchers } from './services/gdrive-auto/watchers.js';
 import { createDeployment } from './services/deployment/deployment.js';
 import { openJournal } from './services/deployment/journal.js';
 import { createRunner, DeploymentError } from './services/deployment/runner.js';
@@ -72,11 +74,13 @@ function startWorkers({ cleanTemporaryFiles = false } = {}) {
   const transfersReady = prepareStore(prepareTransfers);
   const accountsReady = prepareStore(prepareAccounts);
   const draftsReady = prepareStore(prepareDrafts);
+  const bastyonWatchersReady = prepareStore(prepareBastyonWatchers);
+  const driveWatchersReady = prepareStore(prepareDriveWatchers);
   if (cleanTemporaryFiles && transfersReady) clearTmp();
   mkdirSync(TMP_DIR, { recursive: true });
   work.resume();
-  if (settingsReady && accountsReady && draftsReady) startWatcherScheduler();
-  if (settingsReady) startGdriveWatcherScheduler();
+  if (settingsReady && accountsReady && draftsReady && bastyonWatchersReady) startWatcherScheduler();
+  if (settingsReady && driveWatchersReady) startGdriveWatcherScheduler();
 
   setInterval(() => {
     if (work.paused || deployment.busy() || binaryUpdating) return;

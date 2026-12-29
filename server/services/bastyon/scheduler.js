@@ -156,6 +156,9 @@ export async function runWatcherCheck(watcherId, {
     throw err;
   }
   if (!watcher.enabled && reason === 'schedule') return { skipped: true, reason: 'disabled' };
+  if (watcher.baselineStatus === 'review') {
+    return { skipped: true, reason: 'baseline_review' };
+  }
 
   loadSettings();
   accounts.loadStore();
@@ -185,7 +188,7 @@ export async function runWatcherCheck(watcherId, {
     //    time and surfaces old videos as "new"). Persisted once changed.
     const normalizedUrl = watchers.normalizeSourceUrl(watcher.type, watcher.sourceUrl);
     if (normalizedUrl && normalizedUrl !== watcher.sourceUrl) {
-      watchers.updateWatcher(watcherId, { sourceUrl: normalizedUrl });
+      watchers.updateWatcher(watcherId, { sourceUrl: normalizedUrl }, { operator: false });
       watcher = watchers.getWatcher(watcherId);
       if (!watcher) throw Object.assign(new Error('Watcher was deleted during the check.'), { statusCode: 404 });
       console.log(`[Bastyon Auto] Normalized source URL for "${watcher.name}" → ${normalizedUrl}`);
