@@ -34,6 +34,7 @@ export const WATCHER_DEFAULTS = {
   checkIntervalMinutes: 15,
   keepFiles: 3,
   initialMode: 'latest',
+  playlistAddAt: 'start',
   enabled: true,
 };
 
@@ -187,6 +188,13 @@ export function validateWatcherInput(data, { partial = false } = {}) {
 
   if (input.enabled !== undefined) out.enabled = Boolean(input.enabled);
 
+  if (input.playlistAddAt !== undefined) {
+    if (!['start', 'end'].includes(input.playlistAddAt)) {
+      throw new WatcherValidationError('playlistAddAt must be start or end.');
+    }
+    out.playlistAddAt = input.playlistAddAt;
+  }
+
   return out;
 }
 
@@ -223,6 +231,7 @@ export function toSummary(w) {
     sourceRevision: w.sourceRevision ?? 1,
     baselineStatus: w.baselineStatus || (w.seeded ? 'ready' : 'awaiting'),
     baselineAt: w.baselineAt ?? null,
+    playlistAddAt: w.playlistAddAt ?? WATCHER_DEFAULTS.playlistAddAt,
     lastSuccessAt: w.lastSuccessAt ?? null,
     seenCount: (w.seenVideoIds || []).length,
     uploadsCount: log.length,
@@ -260,7 +269,7 @@ export function createWatcher(data) {
   }
   const now = Date.now();
   const watcher = {
-    ...initialWatcherState('start'),
+    ...initialWatcherState(clean.playlistAddAt || WATCHER_DEFAULTS.playlistAddAt),
     id: `gdwatch_${now}_${randomUUID().slice(0, 8)}`,
     type: clean.type,
     name: clean.name,

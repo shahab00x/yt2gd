@@ -20,6 +20,8 @@ import {
 } from '../watchers/repository.js';
 import { normalizeSourceUrl, CHANNEL_VIDEO_TABS, sourceIdentity } from '../watchers/listing.js';
 export { normalizeSourceUrl, CHANNEL_VIDEO_TABS };
+import { quotaStatus } from '../watchers/ordering.js';
+export { quotaWindowMs } from '../watchers/ordering.js';
 import { AUDIO_LANGUAGES } from '../downloader.js';
 
 const WATCHERS_PATH = join(DATA_DIR, 'bastyon-watchers.json');
@@ -31,6 +33,7 @@ export const WATCHER_DEFAULTS = {
   checkIntervalMinutes: 15,
   dailyLimit: 5,
   limitWindowHours: 24,
+  playlistAddAt: 'end',
   enabled: true,
 };
 
@@ -56,7 +59,6 @@ const MAX_RECENT_ERRORS = 20;
 /** Platform post tag limit — applies to default tags and the merged total. */
 export const MAX_TAGS = 15;
 export const MAX_TAG_LENGTH = 60;
-const HOUR_MS = 60 * 60 * 1000;
 
 export class WatcherValidationError extends Error {
   constructor(message) {
@@ -194,6 +196,13 @@ export function validateWatcherInput(data, { partial = false } = {}) {
 
   if (input.defaultTags !== undefined) out.defaultTags = normalizeTags(input.defaultTags);
 
+  if (input.playlistAddAt !== undefined) {
+    if (!['start', 'end'].includes(input.playlistAddAt)) {
+      throw new WatcherValidationError('playlistAddAt must be start or end.');
+    }
+    out.playlistAddAt = input.playlistAddAt;
+  }
+
   return out;
 }
 
@@ -225,6 +234,7 @@ export function normalizeTags(input) {
 
 /** Public summary for list views (omits the potentially large seenVideoIds). */
 export function toSummary(w) {
+  const quota = quotaStatus(w);
   return {
     id: w.id,
     type: w.type,
@@ -245,9 +255,11 @@ export function toSummary(w) {
     sourceRevision: w.sourceRevision ?? 1,
     baselineStatus: w.baselineStatus || (w.seeded ? 'ready' : 'awaiting'),
     baselineAt: w.baselineAt ?? null,
+    playlistAddAt: w.playlistAddAt ?? WATCHER_DEFAULTS.playlistAddAt,
     lastSuccessAt: w.lastSuccessAt ?? null,
     seenCount: (w.seenVideoIds || []).length,
-    uploadsInWindow: uploadsInWindow(w),
+    uploadsInWindow: quota.successful,
+    nextQuotaAt: quota.nextQuotaAt,
     lastEntryCount: w.lastEntryCount || 0,
     maxEntriesSeen: w.maxEntriesSeen || 0,
     recentErrors: (w.recentErrors || []).slice(0, MAX_RECENT_ERRORS),
@@ -273,7 +285,7 @@ export function createWatcher(data) {
   const clean = validateWatcherInput(data, { partial: false });
   const now = Date.now();
   const watcher = {
-    ...initialWatcherState('end'),
+    ...initialWatcherState(clean.playlistAddAt || WATCHER_DEFAULTS.playlistAddAt),
     id: `watch_${now}_${randomUUID().slice(0, 8)}`,
     type: clean.type,
     name: clean.name,
@@ -333,26 +345,12 @@ export function setWatcherAccountName(id, accountName) {
   return mutateWatcher(id, watcher => { watcher.accountName = String(accountName || ''); });
 }
 
-/**
- * Length of a watcher's rolling upload-quota window in ms (default 24h).
- * Clamped defensively so legacy/corrupt values can't break quota math.
- */
-export function quotaWindowMs(watcher) {
-  const h = Number(watcher?.limitWindowHours ?? WATCHER_DEFAULTS.limitWindowHours);
-  const hours = Number.isInteger(h)
-    ? Math.min(Math.max(h, WATCHER_LIMITS.windowMin), WATCHER_LIMITS.windowMax)
-    : WATCHER_DEFAULTS.limitWindowHours;
-  return hours * HOUR_MS;
-}
-
-/** Number of successful uploads in the trailing quota window. */
 export function uploadsInWindow(watcher, now = Date.now()) {
-  const cutoff = now - quotaWindowMs(watcher);
-  return (watcher.quotaEvents ?? watcher.uploadLog ?? []).filter((e) => e && e.at > cutoff).length;
+  return quotaStatus(watcher, now).successful;
 }
 
 export function remainingQuota(watcher) {
-  return Math.max(0, (watcher.dailyLimit || 0) - uploadsInWindow(watcher));
+  return quotaStatus(watcher).remaining;
 }
 
 /** Whether a scheduled tick should run this watcher now. */

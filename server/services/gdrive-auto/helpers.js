@@ -118,3 +118,29 @@ export function selectFilesToDelete(files, keepFiles, { protectedFileIds = [] } 
   });
   return sorted.slice(keep).filter((f) => !protectedSet.has(f.id));
 }
+
+/** Compare eligible work with verified, ranked managed files. */
+export function planDriveSelection(jobs, managedFiles, keepFiles, { protectedFileIds = [] } = {}) {
+  const keep = Math.max(0, Number.parseInt(keepFiles, 10) || 0);
+  const files = [...managedFiles].sort((a, b) => b.rank - a.rank || String(a.id).localeCompare(String(b.id)));
+  const boundary = files[keep - 1]?.rank;
+  const jobOrder = [...jobs].sort((a, b) => b.rank - a.rank || String(a.id).localeCompare(String(b.id)));
+  const contenders = [
+    ...files.map(file => ({ rank: file.rank })),
+    ...jobOrder.map(job => ({ rank: job.rank, job })),
+  ].sort((a, b) => b.rank - a.rank);
+  const candidates = contenders.slice(0, keep).flatMap(entry => entry.job ? [entry.job] : []);
+  const selected = new Set(candidates.map(job => job.id));
+  const superseded = [];
+  const waiting = [];
+  for (const job of jobOrder) {
+    if (selected.has(job.id)) continue;
+    if (keep === 0 || (boundary !== undefined && job.rank <= boundary)) superseded.push(job);
+    else waiting.push(job);
+  }
+  const protectedIds = new Set(protectedFileIds);
+  return {
+    candidates, superseded, waiting,
+    excessFiles: files.slice(keep).filter(file => !protectedIds.has(file.id)),
+  };
+}

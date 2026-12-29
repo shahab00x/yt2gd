@@ -22,14 +22,14 @@ export function findWatcherJob(watcher, videoId, sourceRevision = watcher?.sourc
   return watcher?.jobs[jobId(watcher.id, sourceRevision, videoId)] || null;
 }
 
-export function newWatcherJob(watcher, videoId, overrides = {}) {
+export function newWatcherJob(watcher, videoId, { updatedAt = Date.now(), ...overrides } = {}) {
   const { id, sourceRevision, configVersion, sourceUrl } = watcher;
   return {
     id: jobId(id, sourceRevision, videoId), watcherId: id, sourceRevision, configVersion,
     videoId, sourceUrl, destinationId: watcher.driveFolderId || watcher.accountId || null,
     rank: watcher.nextRank++, phase: 'pending', attempt: 0, nextAttemptAt: null, uploadDate: null,
     draftId: null, mediaUrl: null, expectedTxid: null, txid: null, fileId: null,
-    profileId: null, errorCode: null, updatedAt: Date.now(), ...overrides,
+    profileId: null, errorCode: null, updatedAt, ...overrides,
   };
 }
 
@@ -114,7 +114,11 @@ function migrateWatcher(watcher, playlistAddAt, legacyCap) {
     state.baselineStatus = incomplete ? 'review' : 'ready';
   }
   addSeenIds(state, [...seen, ...logs.map(log => log.videoId)]);
-  for (const [index, log] of logs.entries()) {
+  const orderedLogs = [...logs].sort((a, b) =>
+    (Number(a.at) || 0) - (Number(b.at) || 0) ||
+    String(a.fileId || a.txid || a.videoId).localeCompare(String(b.fileId || b.txid || b.videoId)),
+  );
+  for (const [index, log] of orderedLogs.entries()) {
     if (!isId(log.videoId)) continue;
     const previous = findWatcherJob(state, log.videoId);
     const canonicalId = jobId(state.id, state.sourceRevision, log.videoId);
