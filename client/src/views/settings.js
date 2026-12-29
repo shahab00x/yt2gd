@@ -154,10 +154,10 @@ export function renderSettings(username, onNavigate) {
         <div class="card fade-up" style="animation-delay:0.4s;">
           <div class="card-title">📖 How to Get Google Drive Credentials</div>
           <ol style="padding-left: 20px; line-height: 2; color: var(--text-secondary); font-size:0.9rem;">
-            <li>Go to <a href="https://console.cloud.google.com" target="_blank" style="color:var(--accent-light);">Google Cloud Console</a> and create a project.</li>
+            <li>Go to <a href="https://console.cloud.google.com" target="_blank" rel="noopener" style="color:var(--accent-light);">Google Cloud Console</a> and create a project.</li>
             <li>Enable the <strong style="color:var(--text-primary);">Google Drive API</strong>.</li>
             <li>Create OAuth 2.0 credentials (Desktop or Web application).</li>
-            <li>Use <a href="https://developers.google.com/oauthplayground" target="_blank" style="color:var(--accent-light);">OAuth Playground</a> to generate a refresh token with the <code style="background:var(--bg-elevated);padding:2px 6px;border-radius:4px;">drive.file</code> scope.</li>
+            <li>Use <a href="https://developers.google.com/oauthplayground" target="_blank" rel="noopener" style="color:var(--accent-light);">OAuth Playground</a> to generate a refresh token with the <code style="background:var(--bg-elevated);padding:2px 6px;border-radius:4px;">drive.file</code> scope.</li>
             <li>Paste the values above and click <strong style="color:var(--text-primary);">Save Settings</strong>.</li>
           </ol>
         </div>

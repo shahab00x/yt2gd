@@ -1,4 +1,5 @@
 import { api } from '../api.js';
+import { diskUsage, element, fillOptions } from '../dom.js';
 
 const AUDIO_TRACKS = [
   { value: 'original', label: 'Original (default)' },
@@ -25,10 +26,6 @@ const state = {
   publishing: false,
 };
 
-function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
-
 function fmtBytes(b) {
   if (!b || b <= 0) return '0 B';
   if (b < 1024) return `${b} B`;
@@ -37,13 +34,11 @@ function fmtBytes(b) {
   return `${(b / 1024 ** 3).toFixed(2)} GB`;
 }
 
-function accountOptions(selectedId = '') {
-  return `<option value="">— Select account —</option>` +
-    state.accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === selectedId ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
-}
-
-function audioTrackOptions(selected = 'original') {
-  return AUDIO_TRACKS.map((t) => `<option value="${t.value}" ${t.value === selected ? 'selected' : ''}>${esc(t.label)}</option>`).join('');
+function fillAccountOptions(select, selectedId = '') {
+  fillOptions(select, [
+    { value: '', label: '— Select account —' },
+    ...state.accounts.map(account => ({ value: account.id, label: account.name })),
+  ], selectedId);
 }
 
 function draftStatusBadge(status) {
@@ -54,8 +49,9 @@ function draftStatusBadge(status) {
     published: ['✅ Published', 'badge-success'],
     failed: ['❌ Failed', 'badge-error'],
   };
-  const [label, cls] = map[status] || [status, 'badge-error'];
-  return `<span class="badge ${cls}">${label}</span>`;
+  const [label, cls] = Object.hasOwn(map, status) ? map[status] : [status, 'badge-error'];
+  return element('span', { className: `badge ${cls}`, text: label });
+
 }
 
 export function renderBastyon(username, onNavigate) {
@@ -104,7 +100,7 @@ export function renderBastyon(username, onNavigate) {
           <div class="card-title">🎬 Download &amp; Create Post</div>
           <div class="form-group" style="margin:0 0 16px;">
             <label for="bastyon-account" style="font-size:0.82rem;">Publishing Account</label>
-            <select id="bastyon-account" class="form-control" style="width:auto; min-width:240px; max-width:100%;">${accountOptions()}</select>
+            <select id="bastyon-account" class="form-control" style="width:auto; min-width:240px; max-width:100%;"></select>
           </div>
           <div class="url-input-wrap" style="flex-wrap:wrap;">
             <input id="bastyon-url" class="form-control" type="url" style="min-width:190px;"
@@ -136,7 +132,7 @@ export function renderBastyon(username, onNavigate) {
             <div class="form-group" style="margin:0; flex:1; min-width:140px;">
               <label for="bastyon-audio-language" style="font-size:0.82rem;">Audio Track</label>
               <select id="bastyon-audio-language" class="form-control" style="padding:8px 10px;">
-                ${audioTrackOptions()}
+
               </select>
             </div>
           </div>
@@ -253,6 +249,9 @@ export function renderBastyon(username, onNavigate) {
   `;
 
   // ---------------- Navigation ----------------
+  fillOptions(document.getElementById('bastyon-audio-language'), AUDIO_TRACKS, 'original');
+  fillAccountOptions(document.getElementById('bastyon-account'));
+
   document.getElementById('nav-dashboard').addEventListener('click', () => onNavigate('dashboard'));
   document.getElementById('nav-bastyon-auto').addEventListener('click', () => onNavigate('bastyon-auto'));
   document.getElementById('nav-gdrive-auto').addEventListener('click', () => onNavigate('gdrive-auto'));
@@ -301,11 +300,11 @@ export function renderBastyon(username, onNavigate) {
     refreshStorage();
     // Refresh account dropdowns
     const sel = document.getElementById('bastyon-account');
-    if (sel) sel.innerHTML = accountOptions();
+    if (sel) fillAccountOptions(sel);
     const draftSel = document.getElementById('draft-account');
     if (draftSel && state.selectedDraftId) {
       const draft = state.drafts.find((d) => d.id === state.selectedDraftId);
-      draftSel.innerHTML = accountOptions(draft?.accountId || '');
+      fillAccountOptions(draftSel, draft?.accountId || '');
     }
   }
 
@@ -433,21 +432,30 @@ export function renderBastyon(username, onNavigate) {
       </div>
       <p class="hint" style="margin-bottom:12px;">💡 Hex keys are converted to WIF automatically — paste either format.</p>
       <div id="acc-msg" style="margin-bottom:10px;"></div>
-      <div class="history-list">
-        ${state.accounts.length === 0
-          ? `<p class="hint" style="padding:12px 0;">No accounts yet. Add one to publish.</p>`
-          : state.accounts.map((a) => `
-              <div class="history-item">
-                <span class="file-icon">👤</span>
-                <div class="file-info">
-                  <div class="file-name">${esc(a.name)}</div>
-                  <div class="file-meta">Added ${new Date(a.createdAt).toLocaleString()}</div>
-                </div>
-                <button class="btn btn-ghost acc-del-btn" data-id="${esc(a.id)}" style="padding:6px 12px; font-size:0.75rem; color:var(--error);">Remove</button>
-              </div>
-            `).join('')}
-      </div>
+      <div class="history-list"></div>
     `;
+    const list = container.querySelector('.history-list');
+    if (!state.accounts.length) {
+      list.append(element('p', { className: 'hint', style: 'padding:12px 0', text: 'No accounts yet. Add one to publish.' }));
+    }
+    for (const account of state.accounts) {
+      const row = element('div', { className: 'history-item' });
+      const info = element('div', { className: 'file-info' });
+      info.append(
+        element('div', { className: 'file-name', text: account.name }),
+        element('div', { className: 'file-meta', text: `Added ${new Date(account.createdAt).toLocaleString()}` }),
+      );
+      const remove = element('button', {
+        className: 'btn btn-ghost acc-del-btn', style: 'padding:6px 12px;font-size:0.75rem;color:var(--error)', text: 'Remove',
+      });
+      remove.addEventListener('click', async () => {
+        if (!confirm('Remove this account? Drafts that use it must be re-assigned before publishing.')) return;
+        await api.bastyon.deleteAccount(account.id);
+        await refreshAll();
+      });
+      row.append(element('span', { className: 'file-icon', text: '👤' }), info, remove);
+      list.append(row);
+    }
 
     document.getElementById('acc-add-btn').addEventListener('click', async () => {
       const name = document.getElementById('acc-name').value.trim();
@@ -469,13 +477,7 @@ export function renderBastyon(username, onNavigate) {
       }
     });
 
-    container.querySelectorAll('.acc-del-btn').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        if (!confirm('Remove this account? Drafts that use it must be re-assigned before publishing.')) return;
-        await api.bastyon.deleteAccount(btn.dataset.id);
-        await refreshAll();
-      });
-    });
+
   }
 
   // ---------------- Drafts list ----------------
@@ -487,20 +489,20 @@ export function renderBastyon(username, onNavigate) {
       container.innerHTML = `<p class="hint" style="padding:12px 0;">No drafts yet. Download a video above.</p>`;
       return;
     }
-    container.innerHTML = state.drafts.map((d) => `
-      <div class="history-item ${d.id === state.selectedDraftId ? '' : ''}" style="cursor:pointer;" data-draft-id="${esc(d.id)}">
-        <span class="file-icon">🎬</span>
-        <div class="file-info">
-          <div class="file-name">${esc(d.title || d.sourceUrl || 'Untitled')}</div>
-          <div class="file-meta">${esc(d.accountName || 'No account')} · ${fmtBytes(d.fileSize)}${d.txid ? ` · TxID ${d.txid.slice(0, 12)}…` : ''}${d.error ? ` · ${esc(d.error.slice(0, 60))}` : ''}</div>
-        </div>
-        ${draftStatusBadge(d.status)}
-      </div>
-    `).join('');
-
-    container.querySelectorAll('.history-item').forEach((row) => {
-      row.addEventListener('click', () => selectDraft(row.dataset.draftId));
-    });
+    container.replaceChildren(...state.drafts.map(draft => {
+      const row = element('div', { className: 'history-item', style: 'cursor:pointer' });
+      const info = element('div', { className: 'file-info' });
+      const details = [draft.accountName || 'No account', fmtBytes(draft.fileSize)];
+      if (draft.txid) details.push(`TxID ${String(draft.txid).slice(0, 12)}…`);
+      if (draft.error) details.push(String(draft.error).slice(0, 60));
+      info.append(
+        element('div', { className: 'file-name', text: draft.title || draft.sourceUrl || 'Untitled' }),
+        element('div', { className: 'file-meta', text: details.join(' · ') }),
+      );
+      row.append(element('span', { className: 'file-icon', text: '🎬' }), info, draftStatusBadge(draft.status));
+      row.addEventListener('click', () => selectDraft(draft.id));
+      return row;
+    }));
   }
 
   // ---------------- Draft editor ----------------
@@ -517,7 +519,7 @@ export function renderBastyon(username, onNavigate) {
     document.getElementById('draft-trim-end').value = draft.trimEnd || '';
     document.getElementById('draft-transcode').checked = draft.transcode !== false;
     const accountSel = document.getElementById('draft-account');
-    accountSel.innerHTML = accountOptions(draft.accountId || '');
+    fillAccountOptions(accountSel, draft.accountId || '');
     document.getElementById('publish-result').style.display = 'none';
     document.getElementById('publish-progress-section').style.display = 'none';
     renderDraftsList();
@@ -615,25 +617,27 @@ export function renderBastyon(username, onNavigate) {
     const box = document.getElementById(id);
     if (kind === 'none') { box.style.display = 'none'; return; }
     box.className = `alert alert-${kind}`;
-    box.innerHTML = text.replace(/\n/g, '<br/>');
+    box.textContent = text;
+    box.style.whiteSpace = 'pre-line';
     box.style.display = 'flex';
   }
 
   // ---------------- Storage ----------------
   function renderStorage(data) {
     const container = document.getElementById('bastyon-storage-container');
-    const diskPercent = data.disk.total > 0 ? ((data.disk.used / data.disk.total) * 100).toFixed(0) : 0;
-    const diskColor = diskPercent > 90 ? 'var(--error)' : diskPercent > 70 ? '#f0ad4e' : 'var(--success)';
-    container.innerHTML = `
-      <div style="margin-bottom:8px;">
-        <div class="file-meta" style="margin-bottom:4px;">Disk: ${fmtBytes(data.disk.used)} / ${fmtBytes(data.disk.total)} (${diskPercent}% used)</div>
-        <div style="background:var(--bg-elevated); border-radius:4px; height:8px; overflow:hidden;">
-          <div style="background:${diskColor}; height:100%; width:${diskPercent}%; transition:width 0.3s;"></div>
-        </div>
-      </div>
-      <div class="file-meta" style="margin-bottom:2px;">Bastyon staging: ${fmtBytes(data.staging.size)} (${data.staging.files.length} item${data.staging.files.length === 1 ? '' : 's'})</div>
-      ${data.staging.files.length ? `<div style="display:flex; flex-direction:column; gap:4px; margin-top:8px;">${data.staging.files.slice(0, 8).map((f) => `<div class="file-meta" style="margin:0;">${esc(f.name)} · ${fmtBytes(f.size)}</div>`).join('')}</div>` : ''}
-    `;
+    const files = data.staging.files || [];
+    const header = element('div', {
+      className: 'file-meta', style: 'margin-bottom:2px',
+      text: `Bastyon staging: ${fmtBytes(data.staging.size)} (${files.length} item${files.length === 1 ? '' : 's'})`,
+    });
+    container.replaceChildren(diskUsage(data.disk, fmtBytes), header);
+    if (files.length) {
+      const list = element('div', { style: 'display:flex;flex-direction:column;gap:4px;margin-top:8px' });
+      for (const file of files.slice(0, 8)) {
+        list.append(element('div', { className: 'file-meta', style: 'margin:0', text: `${file.name} · ${fmtBytes(file.size)}` }));
+      }
+      container.append(list);
+    }
   }
 
   document.getElementById('clear-staging-btn').addEventListener('click', async () => {

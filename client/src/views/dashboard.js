@@ -1,40 +1,52 @@
 import { api } from '../api.js';
+import { diskUsage, element, externalLink, safeDownloadUrl } from '../dom.js';
 
 const HISTORY_KEY = 'yt2gd_history';
 
 function loadHistory() {
-  try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch { return []; }
+  try {
+    const list = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+    return Array.isArray(list) ? list.filter(item => item && typeof item === 'object') : [];
+  } catch { return []; }
 }
 function saveHistory(h) {
   localStorage.setItem(HISTORY_KEY, JSON.stringify(h.slice(0, 50)));
 }
 
 function getFileIcon(name = '') {
-  const ext = name.split('.').pop().toLowerCase();
+  const ext = String(name ?? '').split('.').pop().toLowerCase();
   const map = { mp4: '🎬', mkv: '🎬', avi: '🎬', mov: '🎬', webm: '🎬',
     mp3: '🎵', wav: '🎵', aac: '🎵', ogg: '🎵', m4a: '🎵',
     pdf: '📄', zip: '🗜', rar: '🗜', jpg: '🖼', jpeg: '🖼', png: '🖼', gif: '🖼',
     exe: '⚙️', msi: '⚙️', dmg: '💿' };
-  return map[ext] || '📁';
+  return Object.hasOwn(map, ext) ? map[ext] : '📁';
 }
 
-function renderHistory(list) {
+export function renderHistory(list) {
   if (!list.length) {
-    return `<p class="hint" style="text-align:center; padding: 24px 0;">No transfers yet. Submit a URL above to get started.</p>`;
+    return element('p', {
+      className: 'hint', style: 'text-align:center;padding:24px 0',
+      text: 'No transfers yet. Submit a URL above to get started.',
+    });
   }
-  return `<div class="history-list">
-    ${list.map(item => `
-      <div class="history-item">
-        <span class="file-icon">${getFileIcon(item.fileName)}</span>
-        <div class="file-info">
-          <div class="file-name">${item.fileName || 'Unknown file'}</div>
-          <div class="file-meta">${item.folder || 'yt2gd'} · ${item.time}</div>
-        </div>
-        ${item.webViewLink ? `<a href="${item.webViewLink}" target="_blank" class="btn btn-ghost" style="padding:6px 14px;font-size:0.8rem;">View ↗</a>` : ''}
-        <span class="badge ${item.success ? 'badge-success' : 'badge-error'}">${item.success ? 'Done' : 'Failed'}</span>
-      </div>
-    `).join('')}
-  </div>`;
+  const history = element('div', { className: 'history-list' });
+  for (const item of list) {
+    const row = element('div', { className: 'history-item' });
+    const info = element('div', { className: 'file-info' });
+    info.append(
+      element('div', { className: 'file-name', text: item.fileName || 'Unknown file' }),
+      element('div', { className: 'file-meta', text: `${item.folder || 'yt2gd'} · ${item.time ?? ''}` }),
+    );
+    row.append(element('span', { className: 'file-icon', text: getFileIcon(item.fileName) }), info);
+    const link = externalLink(item.webViewLink, 'View ↗', { className: 'btn btn-ghost', style: 'padding:6px 14px;font-size:0.8rem' });
+    if (link) row.append(link);
+    row.append(element('span', {
+      className: item.success ? 'badge badge-success' : 'badge badge-error',
+      text: item.success ? 'Done' : 'Failed',
+    }));
+    history.append(row);
+  }
+  return history;
 }
 
 function isYouTubeUrl(url) {
@@ -89,8 +101,8 @@ export async function renderDashboard(username, onNavigate) {
         </nav>
         <div class="sidebar-footer">
           <div class="version-info">
-            <span>Server&nbsp;<code>v${serverVersion}</code></span>
-            <span>Client&nbsp;<code>v${clientVersion}</code></span>
+            <span>Server&nbsp;<code><span id="server-version"></span></code></span>
+            <span>Client&nbsp;<code><span id="client-version"></span></code></span>
           </div>
           <button id="logout-btn" class="nav-item" style="color: var(--error);">
             <span class="nav-icon">🚪</span> Sign Out
@@ -102,7 +114,7 @@ export async function renderDashboard(username, onNavigate) {
       <main class="main-content">
         <div class="page-header fade-up">
           <h1>Transfer a File</h1>
-          <p>Today's uploads will go to <strong>yt2gd / ${today}</strong> on your Google Drive.</p>
+          <p>Today's uploads will go to <strong>yt2gd / <span id="dashboard-date"></span></strong> on your Google Drive.</p>
         </div>
 
         <!-- Transfer Card -->
@@ -230,11 +242,17 @@ export async function renderDashboard(username, onNavigate) {
         <!-- History Card -->
         <div class="card fade-up" style="animation-delay: 0.1s">
           <div class="card-title">📋 Recent Transfers</div>
-          <div id="history-container">${renderHistory(loadHistory())}</div>
+          <div id="history-container"></div>
         </div>
       </main>
     </div>
   `;
+
+  document.getElementById('server-version').textContent = `v${serverVersion}`;
+  document.getElementById('client-version').textContent = `v${clientVersion}`;
+  document.getElementById('dashboard-date').textContent = today;
+  const historyContainer = document.getElementById('history-container');
+  historyContainer.replaceChildren(renderHistory(loadHistory()));
 
   // Navigation
   document.getElementById('nav-bastyon').addEventListener('click', () => onNavigate('bastyon'));
@@ -261,59 +279,41 @@ export async function renderDashboard(username, onNavigate) {
       }
       
       activeSection.style.display = 'block';
-      activeContainer.innerHTML = ids.map(id => {
-        const t = transfers[id];
-        let statusLabel = t.status;
-        let badgeClass = '';
-        if (t.status === 'downloading') badgeClass = 'badge-success';
-        if (t.status === 'uploading') badgeClass = 'badge-success';
-        if (t.status === 'paused_quota') {
-           statusLabel = 'Paused (Disk/Drive Full)';
-           badgeClass = 'badge-error';
-        }
-        if (t.status === 'paused_user') {
-           statusLabel = 'Paused (Waiting for User)';
-           badgeClass = 'badge-error';
-        }
-
-        const batchInfo = t.batch ? `<div class="file-meta">Batch ${t.batch} of ${t.totalBatches}</div>` : '';
-
-        return `
-          <div class="history-item" style="padding: 12px 0; border-bottom: 1px solid var(--border-color);">
-            <div class="file-info">
-              <div class="file-name" style="font-size:0.95rem;">${t.name || t.url || 'Active Transfer'}</div>
-              <div class="file-meta">${statusLabel} · Started ${new Date(t.updatedAt).toLocaleTimeString()}</div>
-              ${batchInfo}
-            </div>
-            <div style="display:flex; gap:8px;">
-              ${t.status === 'paused_quota' || t.status === 'paused_user' ? `<button class="btn btn-primary resume-btn" data-id="${id}" data-url="${t.url}" data-batch="${t.nextBatchIndex || 0}" data-torrent-mode="${t.torrentMode || ''}" style="padding:6px 12px; font-size:0.75rem;">Resume</button>` : ''}
-              <button class="btn btn-ghost cancel-active-btn" data-id="${id}" style="padding:6px 12px; font-size:0.75rem; color:var(--error);">Cancel</button>
-            </div>
-          </div>
-        `;
-      }).join('');
-
-      // Add listeners to new buttons
-      activeContainer.querySelectorAll('.resume-btn').forEach(btn => {
-         btn.onclick = () => {
-            const url = btn.dataset.url;
-            const batch = btn.dataset.batch;
-            const torrentMode = btn.dataset.torrentMode;
-            document.getElementById('file-url').value = url;
-            document.getElementById('file-url').dataset.startBatch = batch;
-            // Restore torrentMode so the resumed transfer uses the correct mode
-            const torrentModeEl = document.getElementById('torrent-mode');
-            if (torrentModeEl && torrentMode) torrentModeEl.value = torrentMode;
-            document.getElementById('file-url').dispatchEvent(new Event('input'));
+      const rows = ids.map(id => {
+        const transfer = transfers[id];
+        const paused = transfer.status === 'paused_quota' || transfer.status === 'paused_user';
+        const status = transfer.status === 'paused_quota' ? 'Paused (Disk/Drive Full)'
+          : transfer.status === 'paused_user' ? 'Paused (Waiting for User)' : transfer.status;
+        const row = element('div', { className: 'history-item', style: 'padding:12px 0;border-bottom:1px solid var(--border-color)' });
+        const info = element('div', { className: 'file-info' });
+        info.append(
+          element('div', { className: 'file-name', style: 'font-size:0.95rem', text: transfer.name || transfer.url || 'Active Transfer' }),
+          element('div', { className: 'file-meta', text: `${status} · Started ${new Date(transfer.updatedAt).toLocaleTimeString()}` }),
+        );
+        if (transfer.batch) info.append(element('div', { className: 'file-meta', text: `Batch ${transfer.batch} of ${transfer.totalBatches}` }));
+        const actions = element('div', { style: 'display:flex;gap:8px' });
+        if (paused) {
+          const resume = element('button', { className: 'btn btn-primary resume-btn', style: 'padding:6px 12px;font-size:0.75rem', text: 'Resume' });
+          resume.addEventListener('click', () => {
+            const field = document.getElementById('file-url');
+            field.value = transfer.url || '';
+            field.dataset.startBatch = transfer.nextBatchIndex || 0;
+            const mode = document.getElementById('torrent-mode');
+            if (mode && transfer.torrentMode) mode.value = transfer.torrentMode;
+            field.dispatchEvent(new Event('input'));
             document.getElementById('transfer-btn').click();
-         };
+          });
+          actions.append(resume);
+        }
+        const cancel = element('button', {
+          className: 'btn btn-ghost cancel-active-btn', style: 'padding:6px 12px;font-size:0.75rem;color:var(--error)', text: 'Cancel',
+        });
+        cancel.addEventListener('click', () => api.cancelTransfer(id));
+        actions.append(cancel);
+        row.append(info, actions);
+        return row;
       });
-      activeContainer.querySelectorAll('.cancel-active-btn').forEach(btn => {
-         btn.onclick = async () => {
-            const transferId = btn.dataset.id;
-            await api.cancelTransfer(transferId);
-         };
-      });
+      activeContainer.replaceChildren(...rows);
 
     } catch (err) { console.error('Failed to fetch transfers:', err); }
   }
@@ -335,59 +335,38 @@ export async function renderDashboard(username, onNavigate) {
   async function refreshSystemStatus() {
     try {
       const data = await api.getSystemStatus();
-      const diskPercent = data.disk.total > 0 ? ((data.disk.used / data.disk.total) * 100).toFixed(0) : 0;
-      const diskColor = diskPercent > 90 ? 'var(--error)' : diskPercent > 70 ? '#f0ad4e' : 'var(--success)';
-
-      let tmpItems = '';
-      if (data.tmp.contents.length > 0) {
-        tmpItems = `<div style="display:flex; flex-direction:column; gap:8px; margin-top:12px;">` + 
-          data.tmp.contents.map(f => `
-            <div class="history-item" style="padding: 10px 14px; display: flex; justify-content: space-between; align-items: center;">
-              <div class="file-info" style="display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1;">
-                <span class="file-icon" style="font-size: 1.2rem;">${f.isDir ? '📁' : '📄'}</span>
-                <div style="min-width: 0; flex: 1;">
-                  <div class="file-name" style="font-size:0.85rem; font-weight: 500; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">${f.name}</div>
-                  <div class="file-meta" style="font-size:0.75rem; margin-top:0;">${fmtSize(f.size)}</div>
-                </div>
-              </div>
-              <button class="btn btn-primary manual-upload-btn" data-name="${f.name}" style="padding: 6px 12px; font-size: 0.75rem; white-space: nowrap;">Upload</button>
-            </div>
-          `).join('') + `</div>`;
-      } else {
-        tmpItems = '<div class="file-meta" style="padding:8px 0; color:var(--text-muted);">(empty)</div>';
+      const heading = element('div', { className: 'file-meta', text: `Tmp folder: ${fmtSize(data.tmp.size)}` });
+      const items = element('div', { style: 'display:flex;flex-direction:column;gap:8px;margin-top:12px' });
+      if (!data.tmp.contents.length) {
+        items.append(element('div', { className: 'file-meta', style: 'color:var(--text-muted)', text: '(empty)' }));
       }
-
-      systemContainer.innerHTML = `
-        <div style="margin-bottom:8px;">
-          <div class="file-meta" style="margin-bottom:4px;">Disk: ${fmtSize(data.disk.used)} / ${fmtSize(data.disk.total)} (${diskPercent}% used)</div>
-          <div style="background:var(--bg-elevated); border-radius:4px; height:8px; overflow:hidden;">
-            <div style="background:${diskColor}; height:100%; width:${diskPercent}%; transition:width 0.3s;"></div>
-          </div>
-        </div>
-        <div>
-          <div class="file-meta" style="margin-bottom:2px;">Tmp folder: ${fmtSize(data.tmp.size)}</div>
-          ${tmpItems}
-        </div>
-      `;
-
-      // Attach click listeners to the dynamic upload buttons
-      systemContainer.querySelectorAll('.manual-upload-btn').forEach(btn => {
-        btn.onclick = async () => {
-          const targetName = btn.dataset.name;
-          btn.disabled = true;
-          btn.textContent = 'Uploading...';
+      for (const file of data.tmp.contents) {
+        const row = element('div', { className: 'history-item', style: 'padding:10px 14px;display:flex;justify-content:space-between;align-items:center' });
+        const info = element('div', { className: 'file-info', style: 'display:flex;align-items:center;gap:10px;min-width:0;flex:1' });
+        const details = element('div', { style: 'min-width:0;flex:1' });
+        details.append(
+          element('div', { className: 'file-name', style: 'font-size:0.85rem;font-weight:500;text-overflow:ellipsis;overflow:hidden;white-space:nowrap', text: file.name }),
+          element('div', { className: 'file-meta', style: 'font-size:0.75rem;margin-top:0', text: fmtSize(file.size) }),
+        );
+        info.append(element('span', { className: 'file-icon', text: file.isDir ? '📁' : '📄' }), details);
+        const upload = element('button', { className: 'btn btn-primary manual-upload-btn', style: 'padding:6px 12px;font-size:0.75rem;white-space:nowrap', text: 'Upload' });
+        upload.addEventListener('click', async () => {
+          upload.disabled = true;
+          upload.textContent = 'Uploading...';
           try {
-            const res = await api.uploadFiles(targetName);
+            const res = await api.uploadFiles(file.name);
             alert(`✅ ${res.message || 'Upload complete!'}`);
             await refreshSystemStatus();
           } catch (err) {
-            console.error('Manual upload failed:', err);
             alert(`❌ Upload failed: ${err.message}`);
-            btn.disabled = false;
-            btn.textContent = 'Upload';
+            upload.disabled = false;
+            upload.textContent = 'Upload';
           }
-        };
-      });
+        });
+        row.append(info, upload);
+        items.append(row);
+      }
+      systemContainer.replaceChildren(diskUsage(data.disk, fmtSize), heading, items);
     } catch (err) {
       systemContainer.innerHTML = `<div class="file-meta" style="color:var(--error);">Failed to load system status</div>`;
     }
@@ -553,21 +532,27 @@ export async function renderDashboard(username, onNavigate) {
       progressDetail.textContent = '';
 
       const data = JSON.parse(e.data);
-      resultBox.className = 'alert alert-success';
-      
+      const downloadUrl = uploadToDrive ? null : safeDownloadUrl(data.downloadUrl);
+      const success = uploadToDrive || Boolean(downloadUrl);
+      resultBox.className = success ? 'alert alert-success' : 'alert alert-error';
+      const label = element('span');
+      label.append(element('strong', { text: data.fileName }));
+      resultBox.replaceChildren(success ? '✅ ' : '❌ ', label);
+
       if (uploadToDrive) {
-        resultBox.innerHTML = `✅ <span><strong>${data.fileName}</strong> uploaded to <em>${data.folder}</em>${data.webViewLink ? ` &nbsp;<a href="${data.webViewLink}" target="_blank" style="color:var(--success);">View on Drive ↗</a>` : ''}</span>`;
+        label.append(' uploaded to ', element('em', { text: data.folder }));
+        const link = externalLink(data.webViewLink, 'View on Drive ↗', { style: 'color:var(--success)' });
+        if (link) label.append(' ', link);
+      } else if (downloadUrl) {
+        label.append(' download initiated successfully!');
+        const anchor = element('a');
+        anchor.href = downloadUrl;
+        anchor.download = String(data.fileName ?? '');
+        document.body.append(anchor);
+        anchor.click();
+        anchor.remove();
       } else {
-        resultBox.innerHTML = `✅ <span><strong>${data.fileName}</strong> download initiated successfully!</span>`;
-        // Trigger browser-level direct download
-        if (data.downloadUrl) {
-          const a = document.createElement('a');
-          a.href = data.downloadUrl;
-          a.download = data.fileName;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-        }
+        label.append(' could not be downloaded from this application.');
       }
       resultBox.style.display = 'flex';
 
@@ -577,10 +562,10 @@ export async function renderDashboard(username, onNavigate) {
         folder: uploadToDrive ? data.folder : 'Browser (Direct)', 
         webViewLink: uploadToDrive ? data.webViewLink : null, 
         time: new Date().toLocaleString(), 
-        success: true 
+        success,
       });
       saveHistory(history);
-      document.getElementById('history-container').innerHTML = renderHistory(history);
+      historyContainer.replaceChildren(renderHistory(history));
       
       fileUrlInput.value = '';
       ytOptions.style.display = 'none';
@@ -606,7 +591,7 @@ export async function renderDashboard(username, onNavigate) {
       
       progressSection.style.display = 'none';
       resultBox.className = 'alert alert-error';
-      resultBox.innerHTML = isCancelled ? `🛑 ${msg}` : `❌ ${msg}`;
+      resultBox.textContent = isCancelled ? `🛑 ${msg}` : `❌ ${msg}`;
       resultBox.style.display = 'flex';
       
       transferBtn.disabled = false;
@@ -628,14 +613,14 @@ export async function renderDashboard(username, onNavigate) {
         
         const isCancelled = err.message.toLowerCase().includes('cancel');
         resultBox.className = 'alert alert-error';
-        resultBox.innerHTML = isCancelled ? `🛑 ${err.message}` : `❌ ${err.message}`;
+        resultBox.textContent = isCancelled ? `🛑 ${err.message}` : `❌ ${err.message}`;
         resultBox.style.display = 'flex';
 
         if (!isCancelled) {
           const history = loadHistory();
           history.unshift({ fileName: url.split('/').pop().split('?')[0] || 'unknown', folder: uploadToDrive ? 'yt2gd' : 'Browser', time: new Date().toLocaleString(), success: false });
           saveHistory(history);
-          document.getElementById('history-container').innerHTML = renderHistory(history);
+          historyContainer.replaceChildren(renderHistory(history));
         }
         transferBtn.disabled = false;
         transferBtn.textContent = 'Upload to Drive';

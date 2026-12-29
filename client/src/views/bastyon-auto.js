@@ -1,4 +1,6 @@
 import { api } from '../api.js';
+import { fillOptions } from '../dom.js';
+import { watcherCard, watcherMeta } from './watcher-card.js';
 
 const AUDIO_TRACKS = [
   { value: 'original', label: 'Original (default)' },
@@ -25,10 +27,6 @@ const state = {
   busy: false,
 };
 
-function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
-
 function timeAgo(ts) {
   if (!ts) return 'never';
   const diff = Date.now() - ts;
@@ -38,21 +36,13 @@ function timeAgo(ts) {
   return new Date(ts).toLocaleString();
 }
 
-function statusBadge(w) {
-  if (w.lastStatus === 'ok') return '<span class="badge badge-success">✅ Healthy</span>';
-  if (w.lastStatus === 'error') return '<span class="badge badge-error">❌ Error</span>';
-  if (w.lastStatus === 'skipped_locked') return '<span class="badge" style="background:var(--warning-bg);color:var(--warning);">⏸ Paused — vault locked</span>';
-  return '<span class="badge" style="background:var(--bg-elevated);color:var(--text-secondary);">🆕 Never checked</span>';
+function fillAccountOptions(select, selectedId = '') {
+  fillOptions(select, [
+    { value: '', label: '— Select account —' },
+    ...state.accounts.map(account => ({ value: account.id, label: account.name })),
+  ], selectedId);
 }
 
-function accountOptions(selectedId = '') {
-  return '<option value="">— Select account —</option>' +
-    state.accounts.map((a) => `<option value="${esc(a.id)}" ${a.id === selectedId ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
-}
-
-function audioTrackOptions(selected = 'original') {
-  return AUDIO_TRACKS.map((t) => `<option value="${t.value}" ${t.value === selected ? 'selected' : ''}>${esc(t.label)}</option>`).join('');
-}
 
 export function renderBastyonAuto(username, onNavigate) {
   const app = document.getElementById('app');
@@ -152,7 +142,7 @@ export function renderBastyonAuto(username, onNavigate) {
             </div>
             <div class="form-group">
               <label for="watcher-audio">Audio track</label>
-              <select id="watcher-audio" class="form-control">${audioTrackOptions()}</select>
+              <select id="watcher-audio" class="form-control"></select>
             </div>
             <div class="form-group">
               <label for="watcher-interval">Check every (minutes, 5–1440)</label>
@@ -199,6 +189,8 @@ export function renderBastyonAuto(username, onNavigate) {
   `;
 
   // ---------------- Navigation ----------------
+  fillOptions(document.getElementById('watcher-audio'), AUDIO_TRACKS, 'original');
+
   document.getElementById('nav-dashboard').addEventListener('click', () => onNavigate('dashboard'));
   document.getElementById('nav-bastyon').addEventListener('click', () => onNavigate('bastyon'));
   document.getElementById('nav-gdrive-auto').addEventListener('click', () => onNavigate('gdrive-auto'));
@@ -226,7 +218,7 @@ export function renderBastyonAuto(username, onNavigate) {
       const data = await api.bastyon.getAccounts();
       state.accounts = data.accounts || [];
       const sel = document.getElementById('watcher-account');
-      if (sel && !state.editingId) sel.innerHTML = accountOptions();
+      if (sel && !state.editingId) fillAccountOptions(sel);
       document.getElementById('no-accounts-hint').style.display = state.accounts.length ? 'none' : 'flex';
     } catch (e) { console.error('Failed to load accounts:', e); }
   }
@@ -261,56 +253,24 @@ export function renderBastyonAuto(username, onNavigate) {
       container.innerHTML = '<p class="hint" style="padding:12px 0;">No watchers yet — add one below to start auto-uploading.</p>';
       return;
     }
-    container.innerHTML = state.watchers.map((w) => {
-      const checking = !!state.checking[w.id];
-      const defTags = w.defaultTags || [];
-      const tagsLabel = defTags.length
-        ? esc(defTags.slice(0, 5).join(', ')) + (defTags.length > 5 ? esc(` +${defTags.length - 5} more`) : '')
-        : 'none';
-      const errors = (w.recentErrors || []).slice(0, 3).map((e) => `
-        <div class="file-meta" style="color:var(--error);">❌ ${esc(e.videoId || '')}: ${esc((e.error || '').slice(0, 160))}</div>
-      `).join('');
-      return `
-      <div class="history-item" style="margin-bottom:10px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-          <div>
-            <strong>${esc(w.name)}</strong>
-            <span class="badge" style="background:var(--bg-elevated); color:var(--text-secondary); margin-left:8px;">${w.type === 'channel' ? '📺 Channel' : '📋 Playlist'}</span>
-            ${w.enabled ? '' : '<span class="badge" style="background:var(--bg-elevated); color:var(--text-secondary); margin-left:4px;">Disabled</span>'}
-          </div>
-          <div>${statusBadge(w)}</div>
-        </div>
-        <div class="file-meta" style="margin-top:6px;">
-          <a href="${esc(w.sourceUrl)}" target="_blank" rel="noopener" style="color:var(--accent-light); word-break:break-all;">${esc(w.sourceUrl)}</a>
-        </div>
-        <div class="file-meta">
-          👤 ${esc(w.accountName || '—')} · 🎞 ${esc(w.quality)} ${esc(w.format)} · 🔁 every ${esc(w.checkIntervalMinutes)} min · 📤 ${esc(w.uploadsInWindow ?? 0)}/${esc(w.dailyLimit)} per ${esc(w.limitWindowHours ?? 24)}h · 🕒 checked ${esc(timeAgo(w.lastCheckAt))}
-        </div>
-        <div class="file-meta">
-          📦 ${esc(w.seenCount || 0)} older video${(w.seenCount || 0) === 1 ? '' : 's'} skipped · Watching since ${esc(w.createdAt ? new Date(w.createdAt).toLocaleDateString() : '—')} · 🏷 ${tagsLabel}${w.maxEntriesSeen ? ` · saw ${esc(w.lastEntryCount)} videos (usual ~${esc(w.maxEntriesSeen)})` : ''}
-        </div>
-        ${w.lastError ? `<div class="file-meta" style="color:var(--warning);">⚠️ ${esc(w.lastError.slice(0, 200))}</div>` : ''}
-        ${errors}
-        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
-          <button class="btn btn-ghost" style="padding:4px 12px; font-size:0.75rem;" data-action="check" data-id="${esc(w.id)}" ${checking ? 'disabled' : ''}>${checking ? '⏳ Checking…' : '🔍 Check now'}</button>
-          <button class="btn btn-ghost" style="padding:4px 12px; font-size:0.75rem;" data-action="toggle" data-id="${esc(w.id)}">${w.enabled ? '⏸ Disable' : '▶ Enable'}</button>
-          <button class="btn btn-ghost" style="padding:4px 12px; font-size:0.75rem;" data-action="edit" data-id="${esc(w.id)}">✏️ Edit</button>
-          <button class="btn btn-ghost" style="padding:4px 12px; font-size:0.75rem;" data-action="reset" data-id="${esc(w.id)}">⟲ Reset history</button>
-          <button class="btn btn-ghost" style="padding:4px 12px; font-size:0.75rem; color:var(--error);" data-action="delete" data-id="${esc(w.id)}">🗑 Delete</button>
-        </div>
-      </div>`;
-    }).join('');
-
-    container.querySelectorAll('button[data-action]').forEach((btn) => {
-      btn.addEventListener('click', () => handleWatcherAction(btn.dataset.action, btn.dataset.id));
-    });
+    container.replaceChildren(...state.watchers.map(w => {
+      const tags = w.defaultTags || [];
+      const tagsLabel = tags.length ? tags.slice(0, 5).join(', ') : 'none';
+      const more = tags.length > 5 ? ` +${tags.length - 5} more` : '';
+      const observed = w.maxEntriesSeen ? ` · saw ${w.lastEntryCount} videos (usual ~${w.maxEntriesSeen})` : '';
+      const details = [
+        watcherMeta(`👤 ${w.accountName || '—'} · 🎞 ${w.quality} ${w.format} · 🔁 every ${w.checkIntervalMinutes} min · 📤 ${w.uploadsInWindow ?? 0}/${w.dailyLimit} per ${w.limitWindowHours ?? 24}h · 🕒 checked ${timeAgo(w.lastCheckAt)}`),
+        watcherMeta(`📦 ${w.seenCount || 0} video(s) remembered · Watching since ${w.createdAt ? new Date(w.createdAt).toLocaleDateString() : '—'} · 🏷 ${tagsLabel}${more}${observed}`),
+      ];
+      return watcherCard(w, { checking: Boolean(state.checking[w.id]), details, onAction: handleWatcherAction });
+    }));
   }
 
   async function handleWatcherAction(action, id) {
     if (action === 'edit') return startEdit(id);
     if (action === 'reset') {
       const w = state.watchers.find((x) => x.id === id);
-      if (!confirm(`Reset history for "${w?.name || id}"? Seen videos, upload log and errors are cleared (settings kept). The next check re-learns existing videos without uploading, then monitoring resumes.`)) return;
+      if (!confirm(`Reset history for "${w?.name || id}"? The next check establishes a new baseline. Previous uploads and quota are preserved.`)) return;
       try {
         await api.bastyon.watchers.reset(id);
         await loadWatchers();
@@ -433,7 +393,7 @@ export function renderBastyonAuto(username, onNavigate) {
     document.getElementById('watcher-type').value = w.type || 'channel';
     document.getElementById('watcher-mode-hint').innerHTML = (w.type === 'playlist') ? MODE_HINTS.playlist : MODE_HINTS.channel;
     document.getElementById('watcher-url').value = w.sourceUrl || '';
-    document.getElementById('watcher-account').innerHTML = accountOptions(w.accountId);
+    fillAccountOptions(document.getElementById('watcher-account'), w.accountId);
     document.getElementById('watcher-format').value = w.format || 'video';
     document.getElementById('watcher-quality').value = w.quality || 'best';
     document.getElementById('watcher-audio').value = w.audioLanguage || 'original';
@@ -453,7 +413,7 @@ export function renderBastyonAuto(username, onNavigate) {
     document.getElementById('watcher-type').value = 'channel';
     document.getElementById('watcher-mode-hint').innerHTML = MODE_HINTS.channel;
     document.getElementById('watcher-url').value = '';
-    document.getElementById('watcher-account').innerHTML = accountOptions();
+    fillAccountOptions(document.getElementById('watcher-account'));
     document.getElementById('watcher-format').value = 'video';
     document.getElementById('watcher-quality').value = 'best';
     document.getElementById('watcher-audio').value = 'original';

@@ -1,4 +1,6 @@
 import { api } from '../api.js';
+import { fillOptions, externalLink } from '../dom.js';
+import { watcherCard, watcherMeta } from './watcher-card.js';
 
 const AUDIO_TRACKS = [
   { value: 'original', label: 'Original (default)' },
@@ -25,10 +27,6 @@ const state = {
   nameTouched: false,
 };
 
-function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
-
 function timeAgo(ts) {
   if (!ts) return 'never';
   const diff = Date.now() - ts;
@@ -36,12 +34,6 @@ function timeAgo(ts) {
   if (diff < 60 * 60 * 1000) return `${Math.floor(diff / 60000)} min ago`;
   if (diff < 24 * 60 * 60 * 1000) return `${Math.floor(diff / 3600000)} h ago`;
   return new Date(ts).toLocaleString();
-}
-
-function statusBadge(w) {
-  if (w.lastStatus === 'ok') return '<span class="badge badge-success">✅ Healthy</span>';
-  if (w.lastStatus === 'error') return '<span class="badge badge-error">❌ Error</span>';
-  return '<span class="badge" style="background:var(--bg-elevated);color:var(--text-secondary);">🆕 Never checked</span>';
 }
 
 function sanitizeFolderPreview(name) {
@@ -53,9 +45,6 @@ function sanitizeFolderPreview(name) {
   return s.slice(0, 120).trim();
 }
 
-function audioTrackOptions(selected = 'original') {
-  return AUDIO_TRACKS.map((t) => `<option value="${t.value}" ${t.value === selected ? 'selected' : ''}>${esc(t.label)}</option>`).join('');
-}
 
 function suggestNameFromUrl(raw) {
   try {
@@ -164,7 +153,7 @@ export function renderGdriveAuto(username, onNavigate) {
             </div>
             <div class="form-group">
               <label for="watcher-audio">Audio track</label>
-              <select id="watcher-audio" class="form-control">${audioTrackOptions()}</select>
+              <select id="watcher-audio" class="form-control"></select>
             </div>
             <div class="form-group">
               <label for="watcher-interval">Check every (minutes, 5–1440)</label>
@@ -207,6 +196,8 @@ export function renderGdriveAuto(username, onNavigate) {
   `;
 
   // ---------------- Navigation ----------------
+  fillOptions(document.getElementById('watcher-audio'), AUDIO_TRACKS, 'original');
+
   document.getElementById('nav-dashboard').addEventListener('click', () => onNavigate('dashboard'));
   document.getElementById('nav-bastyon').addEventListener('click', () => onNavigate('bastyon'));
   document.getElementById('nav-bastyon-auto').addEventListener('click', () => onNavigate('bastyon-auto'));
@@ -265,50 +256,18 @@ export function renderGdriveAuto(username, onNavigate) {
       return;
     }
 
-    container.innerHTML = state.watchers.map((w) => {
-      const checking = !!state.checking[w.id];
-      const errors = (w.recentErrors || []).slice(0, 3).map((e) => `
-        <div class="file-meta" style="color:var(--error);">❌ ${esc(e.videoId || '')}: ${esc((e.error || '').slice(0, 180))}</div>
-      `).join('');
+    container.replaceChildren(...state.watchers.map(w => {
       const folderPath = `yt2gd / auto-uploaded / ${w.folderName || w.name}`;
-      const folderLabel = w.driveFolderUrl
-        ? `<a href="${esc(w.driveFolderUrl)}" target="_blank" rel="noopener" style="color:var(--accent-light);">${esc(folderPath)}</a>`
-        : esc(folderPath);
-      return `
-      <div class="history-item" style="margin-bottom:10px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-          <div>
-            <strong>${esc(w.name)}</strong>
-            <span class="badge" style="background:var(--bg-elevated); color:var(--text-secondary); margin-left:8px;">${w.type === 'channel' ? '📺 Channel' : '📋 Playlist'}</span>
-            ${w.enabled ? '' : '<span class="badge" style="background:var(--bg-elevated); color:var(--text-secondary); margin-left:4px;">Disabled</span>'}
-          </div>
-          <div>${statusBadge(w)}</div>
-        </div>
-        <div class="file-meta" style="margin-top:6px;">
-          <a href="${esc(w.sourceUrl)}" target="_blank" rel="noopener" style="color:var(--accent-light); word-break:break-all;">${esc(w.sourceUrl)}</a>
-        </div>
-        <div class="file-meta">📁 ${folderLabel}</div>
-        <div class="file-meta">
-          🎞 ${esc(w.quality)} ${esc(w.format)} · 🔊 ${esc(w.audioLanguage)} · 🔁 every ${esc(w.checkIntervalMinutes)} min · 📦 selection limit ${esc(w.keepFiles)} · 🗂 ${esc(w.driveFileCount ?? 0)} file(s) in the Drive folder
-        </div>
-        <div class="file-meta">
-          🕒 checked ${esc(timeAgo(w.lastCheckAt))} · 📤 ${esc(w.uploadsCount || 0)} upload(s)${w.lastUploadAt ? ` · last ${esc(timeAgo(w.lastUploadAt))}` : ''} · 📦 ${esc(w.seenCount || 0)} video(s) remembered
-        </div>
-        ${w.lastError ? `<div class="file-meta" style="color:var(--warning);">⚠️ ${esc(w.lastError.slice(0, 220))}</div>` : ''}
-        ${errors}
-        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
-          <button class="btn btn-ghost" style="padding:4px 12px; font-size:0.75rem;" data-action="check" data-id="${esc(w.id)}" ${checking ? 'disabled' : ''}>${checking ? '⏳ Checking…' : '🔍 Check now'}</button>
-          <button class="btn btn-ghost" style="padding:4px 12px; font-size:0.75rem;" data-action="toggle" data-id="${esc(w.id)}">${w.enabled ? '⏸ Disable' : '▶ Enable'}</button>
-          <button class="btn btn-ghost" style="padding:4px 12px; font-size:0.75rem;" data-action="edit" data-id="${esc(w.id)}">✏️ Edit</button>
-          <button class="btn btn-ghost" style="padding:4px 12px; font-size:0.75rem;" data-action="reset" data-id="${esc(w.id)}">⟲ Reset history</button>
-          <button class="btn btn-ghost" style="padding:4px 12px; font-size:0.75rem; color:var(--error);" data-action="delete" data-id="${esc(w.id)}">🗑 Delete</button>
-        </div>
-      </div>`;
-    }).join('');
-
-    container.querySelectorAll('button[data-action]').forEach((btn) => {
-      btn.addEventListener('click', () => handleWatcherAction(btn.dataset.action, btn.dataset.id));
-    });
+      const folder = watcherMeta('📁 ');
+      folder.append(externalLink(w.driveFolderUrl, folderPath, { style: 'color:var(--accent-light)' }) || folderPath);
+      const lastUpload = w.lastUploadAt ? ` · last ${timeAgo(w.lastUploadAt)}` : '';
+      const details = [
+        folder,
+        watcherMeta(`🎞 ${w.quality} ${w.format} · 🔊 ${w.audioLanguage} · 🔁 every ${w.checkIntervalMinutes} min · 📦 selection limit ${w.keepFiles} · 🗂 ${w.driveFileCount ?? 0} file(s) in the Drive folder`),
+        watcherMeta(`🕒 checked ${timeAgo(w.lastCheckAt)} · 📤 ${w.uploadsCount || 0} upload(s)${lastUpload} · 📦 ${w.seenCount || 0} video(s) remembered`),
+      ];
+      return watcherCard(w, { checking: Boolean(state.checking[w.id]), details, onAction: handleWatcherAction });
+    }));
   }
 
   async function handleWatcherAction(action, id) {
@@ -316,7 +275,7 @@ export function renderGdriveAuto(username, onNavigate) {
 
     if (action === 'reset') {
       const w = state.watchers.find((x) => x.id === id);
-      if (!confirm(`Reset history for "${w?.name || id}"? Seen videos, upload log and errors are cleared (settings and Drive files are kept). The next check re-learns existing videos without re-uploading files already on Drive.`)) return;
+      if (!confirm(`Reset history for "${w?.name || id}"? The next check establishes a new baseline. Previous uploads and Drive files are preserved.`)) return;
       try {
         await api.gdriveAuto.watchers.reset(id);
         await loadWatchers();
