@@ -19,7 +19,7 @@ export function watcherBadge(status) {
   }
 }
 
-export function watcherCard(watcher, { checking, details, onAction }) {
+export function watcherCard(watcher, { checking, details, onAction, extraActions = {} }) {
   const row = element('div', { className: 'history-item', style: 'margin-bottom:10px' });
   const header = element('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap' });
   const title = element('div');
@@ -51,6 +51,7 @@ export function watcherCard(watcher, { checking, details, onAction }) {
     check: checking ? '⏳ Checking…' : '🔍 Check now',
     toggle: watcher.enabled ? '⏸ Disable' : '▶ Enable',
     edit: '✏️ Edit',
+    ...extraActions,
     reset: '⟲ Reset baseline',
     delete: '🗑 Delete',
   };

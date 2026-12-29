@@ -5,6 +5,7 @@ import { filterCookies, downloadWithMetadata, TMP_DIR } from '../downloader.js';
 import { fetchSourceListing, fetchUploadDate } from '../bastyon/monitor.js';
 import { createWatcherRunner, createWatcherTicker, WatcherRunError } from '../watchers/runner.js';
 import { buildRemoteFileName, countFolderFiles, planDriveSelection } from './helpers.js';
+import { classifyDriveFolder } from './ownership.js';
 import { driveJobProperties, reconcileDriveJob } from './identity.js';
 import { getDriveClient, ensureAutoUploadFolder, readPinnedDriveFolder, listDriveFolderFiles, uploadFileToDriveFolder } from '../gdrive.js';
 import * as watchers from './watchers.js';
@@ -87,18 +88,18 @@ export function runWatcherCheck(id, {
 
     for (const job of pendingReceipts) reconcile(job, files);
 
-    const localJobs = Object.values(check().jobs);
-    const byFileId = new Map();
-    const managed = [];
-    for (const job of localJobs) {
-      if (job.phase !== 'succeeded' || !job.fileId || job.destinationId !== folder.id) continue;
-      const match = reconcileDriveJob(files, job);
-      if (match.status === 'matched' && match.file.id === job.fileId) {
-        byFileId.set(job.fileId, job);
-        managed.push({ id: job.fileId, rank: job.rank });
+    const classification = classifyDriveFolder(check(), files);
+    const { managed } = classification;
+    mutate(current => {
+      current.ownedFileCount = managed.length;
+      current.unmanagedFileCount = classification.unmanagedCount;
+      current.ownershipConflictCount = classification.conflictCount;
+      for (const file of managed) {
+        const job = current.jobs[file.jobId];
+        if (job.adoptionState === 'tagging') job.adoptionState = 'applied';
       }
-    }
-    const present = new Set(managed.map(file => byFileId.get(file.id).videoId));
+    });
+    const present = new Set(managed.map(file => file.videoId));
     const candidates = ready.filter(job => {
       if (!present.has(job.videoId)) return true;
       storeJob(job.id, { phase: 'excluded', errorCode: 'ALREADY_DELIVERED' });

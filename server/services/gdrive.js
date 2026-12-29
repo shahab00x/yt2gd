@@ -244,6 +244,18 @@ export async function listDriveFolderFiles(drive, folderId) {
   return completeDriveList(drive, { q: `'${escapeDriveQueryValue(folderId)}' in parents and trashed = false` });
 }
 
+export async function readDriveFile(drive, fileId) {
+  const { data } = await drive.files.get({ fileId, fields: driveFields });
+  return data;
+}
+
+export async function tagDriveFile(drive, fileId, appProperties) {
+  const { data } = await drive.files.update({
+    fileId, requestBody: { appProperties }, fields: driveFields,
+  }, { retry: false });
+  return data;
+}
+
 /** Rename an existing Drive folder (watcher rename). */
 export async function renameDriveFolder(drive, folderId, newName) {
   const safeName = sanitizeDriveFolderName(newName);

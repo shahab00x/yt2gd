@@ -11,16 +11,27 @@ import { trackWork } from '../services/deployment/drain.js';
 import { Router } from 'express';
 import { requireAuth } from './auth.js';
 import * as watchers from '../services/gdrive-auto/watchers.js';
+import { isId } from '../services/json-repository.js';
+import { isLegacyMatch, matchesTaggedFile, planOwnedRetention, propertiesAfterAdoption } from '../services/gdrive-auto/ownership.js';
 import { runWatcherCheck, withDriveWatcherLock } from '../services/gdrive-auto/scheduler.js';
 import {
   ensureAutoUploadFolder,
   getDriveClient,
   readPinnedDriveFolder,
+  listDriveFolderFiles,
+  readDriveFile,
   renameDriveFolder,
+  tagDriveFile,
 } from '../services/gdrive.js';
 
 const router = Router();
-const previews = createWatcherPreviews(watchers, 'drive');
+const previews = createWatcherPreviews(watchers, 'drive', {
+  previewRetention: async (watcher, proposed, req) => {
+    if (!watcher.driveFolderId) return [];
+    const { files } = await inspectFolder(req, watcher);
+    return planOwnedRetention(watcher, files, proposed.keepFiles).affectedFiles;
+  },
+});
 router.use(requireAuth);
 
 function toError(res, err, fallback = 500) {
@@ -35,9 +46,19 @@ function toError(res, err, fallback = 500) {
 }
 
 function driveOperations(req) {
-  return req.app?.locals?.driveDestination || {
+  return {
     connect: getDriveClient, read: readPinnedDriveFolder, create: ensureAutoUploadFolder, rename: renameDriveFolder,
+    listFiles: listDriveFolderFiles, getFile: readDriveFile, tagFile: tagDriveFile,
+    ...req.app?.locals?.driveDestination,
   };
+}
+
+async function inspectFolder(req, watcher) {
+  const operations = driveOperations(req);
+  const drive = operations.connect();
+  const folder = await operations.read(drive, watcher.driveFolderId, watcher.driveFolderParentId);
+  const files = await operations.listFiles(drive, folder.id);
+  return { operations, drive, folder, files };
 }
 
 /**
@@ -114,6 +135,70 @@ router.put('/:id', trackWork(async (req, res) => {
       if (!updated) return res.status(404).json({ error: 'Watcher not found.' });
       res.json({ success: true, watcher: watchers.toSummary(updated), renamed, warning: '' });
     });
+  } catch (err) {
+    toError(res, err);
+  }
+}));
+
+router.get('/:id/retention', trackWork(async (req, res) => {
+  try {
+    const watcher = watchers.getWatcher(req.params.id);
+    if (!watcher) return res.status(404).json({ error: 'Watcher not found.' });
+    const files = watcher.driveFolderId ? (await inspectFolder(req, watcher)).files : [];
+    const { classification, affectedFiles } = planOwnedRetention(watcher, files);
+    res.json({
+      configVersion: watcher.configVersion, ownedCount: classification.managed.length,
+      unmanagedCount: classification.unmanagedCount, conflictCount: classification.conflictCount,
+      adoptable: classification.adoptable.map(({ jobId, ...file }) => file), affectedFiles,
+    });
+  } catch (err) {
+    toError(res, err);
+  }
+}));
+
+router.post('/:id/adopt', trackWork(async (req, res) => {
+  try {
+    await previews.edit(req.params.id, () => withDriveWatcherLock(req.params.id, async () => {
+      const watcher = watchers.getWatcher(req.params.id);
+      if (!watcher) return res.status(404).json({ error: 'Watcher not found.' });
+      const { configVersion, fileIds } = req.body || {};
+      if (!Number.isSafeInteger(configVersion) || !Array.isArray(fileIds) || !fileIds.length ||
+          !fileIds.every(isId) || new Set(fileIds).size !== fileIds.length) {
+        return res.status(400).json({ error: 'Confirm the exact Drive files to adopt.', code: 'INVALID_ADOPTION' });
+      }
+      const changed = () => new WatcherRunError('PLAN_CHANGED', 'Drive ownership or watcher configuration changed. Review the files again.');
+      if (configVersion !== watcher.configVersion || !watcher.driveFolderId) throw changed();
+      const { drive, folder, files, operations } = await inspectFolder(req, watcher);
+      const { classification } = planOwnedRetention(watcher, files);
+      const candidates = new Map(classification.adoptable.map(file => [file.id, file]));
+      if (!fileIds.every(id => candidates.has(id))) throw changed();
+      const adopted = [];
+      const warnings = [];
+      for (const id of fileIds) {
+        const jobId = candidates.get(id).jobId;
+        const job = watchers.getWatcher(watcher.id)?.jobs[jobId];
+        const file = await operations.getFile(drive, id);
+        if (!job || !isLegacyMatch(file, job, folder.id)) {
+          if (!adopted.length && !warnings.length) throw changed();
+          warnings.push({ fileId: id, code: 'OWNERSHIP_CHANGED' });
+          continue;
+        }
+        watchers.mutateWatcher(watcher.id, current => {
+          current.jobs[jobId].adoptionState = 'tagging';
+          current.jobs[jobId].adoptionRequestedAt = Date.now();
+        });
+        try {
+          const tagged = await operations.tagFile(drive, id, propertiesAfterAdoption(file, job));
+          if (!matchesTaggedFile(tagged || await operations.getFile(drive, id), job)) throw new Error();
+          watchers.mutateWatcher(watcher.id, current => { current.jobs[jobId].adoptionState = 'applied'; });
+          adopted.push(id);
+        } catch (err) {
+          if (err instanceof StoreUnavailableError) throw err;
+          warnings.push({ fileId: id, code: 'ADOPTION_UNCONFIRMED' });
+        }
+      }
+      res.json({ success: true, adopted, warnings });
+    }));
   } catch (err) {
     toError(res, err);
   }

@@ -11,7 +11,7 @@ export function watcherStateLabel(watcher) {
   return `${baseline} · Last success ${dateLabel(watcher.lastSuccessAt)} · ${watcher.pendingCount || 0} pending · ${watcher.reviewCount || 0} need review · Next retry ${dateLabel(watcher.nextAttemptAt)}${quota}`;
 }
 
-function showPlan(plan, { title, confirmLabel, decision, disabled = false }) {
+function showPlan(plan, { title, confirmLabel, decision, disabled = false, summary }) {
   return new Promise(resolve => {
     const dialog = element('dialog', {
       className: 'card',
@@ -24,7 +24,7 @@ function showPlan(plan, { title, confirmLabel, decision, disabled = false }) {
     if (disabled) dialog.append(element('p', { text: 'This check runs once while the watcher is disabled.' }));
     const counts = plan.counts || {};
     dialog.append(element('p', {
-      text: `${counts.seed || 0} to remember · ${counts.queue || 0} to queue · ${counts.defer || 0} deferred · ${counts.exclude || 0} excluded`,
+      text: summary || `${counts.seed || 0} to remember · ${counts.queue || 0} to queue · ${counts.defer || 0} deferred · ${counts.exclude || 0} excluded`,
     }));
     if (plan.affectedFiles?.length) {
       dialog.append(element('h3', { text: 'Drive files affected' }));
@@ -100,4 +100,18 @@ export async function saveWatcherEdit(api, watcher, patch, show = showPlan) {
   const choice = await show(plan, { title: 'Preview watcher changes', confirmLabel: 'Apply changes' });
   if (choice !== 'confirm') return undefined;
   return api.update(watcher.id, { ...patch, ...confirmation(plan) });
+}
+
+export async function confirmDriveAdoption(api, watcher, show = showPlan) {
+  const plan = await api.retention(watcher.id);
+  const summary = `${plan.ownedCount} managed · ${plan.unmanagedCount} unmanaged · ${plan.conflictCount} ownership conflicts`;
+  if (!plan.adoptable.length) {
+    await show({}, { title: 'Drive file ownership', summary, confirmLabel: 'Close' });
+    return undefined;
+  }
+  const choice = await show({ affectedFiles: plan.adoptable }, {
+    title: 'Adopt listed legacy Drive files', summary, confirmLabel: 'Adopt these files',
+  });
+  if (choice !== 'confirm') return undefined;
+  return api.adopt(watcher.id, plan.configVersion, plan.adoptable.map(file => file.id));
 }

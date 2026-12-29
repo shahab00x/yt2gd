@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { fillOptions, externalLink } from '../dom.js';
 import { watcherCard, watcherMeta } from './watcher-card.js';
-import { confirmWatcherCheck, confirmWatcherReset, saveWatcherEdit, watcherStateLabel } from './watcher-controls.js';
+import { confirmDriveAdoption, confirmWatcherCheck, confirmWatcherReset, saveWatcherEdit, watcherStateLabel } from './watcher-controls.js';
 
 const AUDIO_TRACKS = [
   { value: 'original', label: 'Original (default)' },
@@ -280,7 +280,12 @@ export function renderGdriveAuto(username, onNavigate) {
         watcherMeta(`🕒 checked ${timeAgo(w.lastCheckAt)} · 📤 ${w.uploadsCount || 0} upload(s)${lastUpload} · 📦 ${w.seenCount || 0} video(s) remembered`),
       ];
       details.push(watcherMeta(watcherStateLabel(w)));
-      return watcherCard(w, { checking: Boolean(state.checking[w.id]), details, onAction: handleWatcherAction });
+      if (w.ownedFileCount != null) {
+        details.push(watcherMeta(`${w.ownedFileCount} managed · ${w.unmanagedFileCount} unmanaged · ${w.ownershipConflictCount} ownership conflicts`));
+      }
+      const extraActions = w.driveFolderId ? { ownership: 'Drive files', destination: 'Choose new folder' }
+        : w.destinationNeedsReview ? { destination: 'Choose new folder' } : {};
+      return watcherCard(w, { checking: Boolean(state.checking[w.id]), details, onAction: handleWatcherAction, extraActions });
     }));
   }
 
@@ -290,6 +295,20 @@ export function renderGdriveAuto(username, onNavigate) {
     if (action === 'edit') return startEdit(id);
     const watcherApi = api.gdriveAuto.watchers;
     try {
+      if (action === 'ownership') {
+        const outcome = await confirmDriveAdoption(watcherApi, watcher);
+        if (outcome) {
+          alert(`Adopted ${outcome.adopted?.length || 0} file(s). ${outcome.warnings?.length || 0} need review.`);
+          await loadWatchers();
+        }
+        return;
+      }
+      if (action === 'destination') {
+        if (!confirm(`Create a distinct Drive folder for "${watcher.name}"? Files in the existing folder will remain there.`)) return;
+        await watcherApi.createDestination(watcher.id, watcher.configVersion);
+        await loadWatchers();
+        return;
+      }
       if (action === 'reset') {
         if (await confirmWatcherReset(watcherApi, watcher)) await loadWatchers();
         return;

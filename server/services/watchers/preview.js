@@ -26,10 +26,10 @@ export function applyAcceptedDiscovery(watcher, discovery, ranked) {
   for (const job of ranked.jobs) watcher.jobs[job.id] = job;
 }
 
-export function createWatcherPreviews(watchers, kind) {
+export function createWatcherPreviews(watchers, kind, defaults = {}) {
   const tokens = new Map();
   const editing = new Set();
-  const dependencies = req => req.app.locals.watcherReadAdapters?.[kind] || {};
+  const dependencies = req => ({ ...defaults, ...req.app?.locals?.watcherReadAdapters?.[kind] });
 
   function analyze(watcher, action, patch = {}) {
     if (!['check', 'edit', 'reset'].includes(action) ||
@@ -95,7 +95,7 @@ export function createWatcherPreviews(watchers, kind) {
     }
 
     const affectedFiles = change.keepReduced
-      ? (await previewRetention(watcher, { ...watcher, ...change.clean })).map(file => ({
+      ? (await previewRetention(watcher, { ...watcher, ...change.clean }, req)).map(file => ({
         id: file.id,
         name: String(file.name || file.id),
       }))
