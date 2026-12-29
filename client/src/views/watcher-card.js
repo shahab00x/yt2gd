@@ -8,6 +8,10 @@ export function watcherBadge(status) {
       return element('span', { className: 'badge badge-success', text: '✅ Healthy' });
     case 'error':
       return element('span', { className: 'badge badge-error', text: '❌ Error' });
+    case 'mixed':
+      return element('span', { className: 'badge', style: 'background:var(--warning-bg);color:var(--warning)', text: 'Mixed results' });
+    case 'review':
+      return element('span', { className: 'badge', style: 'background:var(--warning-bg);color:var(--warning)', text: 'Needs review' });
     case 'skipped_locked':
       return element('span', { className: 'badge', style: 'background:var(--warning-bg);color:var(--warning)', text: '⏸ Paused — vault locked' });
     default:
@@ -43,10 +47,11 @@ export function watcherCard(watcher, { checking, details, onAction }) {
   }
   const actions = element('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;margin-top:10px' });
   const labels = {
+    preview: 'Preview',
     check: checking ? '⏳ Checking…' : '🔍 Check now',
     toggle: watcher.enabled ? '⏸ Disable' : '▶ Enable',
     edit: '✏️ Edit',
-    reset: '⟲ Reset history',
+    reset: '⟲ Reset baseline',
     delete: '🗑 Delete',
   };
   for (const [action, label] of Object.entries(labels)) {
@@ -54,7 +59,7 @@ export function watcherCard(watcher, { checking, details, onAction }) {
     button.dataset.action = action;
     button.dataset.id = watcher.id;
     if (action === 'delete') button.style.color = 'var(--error)';
-    if (action === 'check') button.disabled = checking;
+    if (action === 'check' || action === 'preview') button.disabled = checking;
     button.addEventListener('click', () => onAction(action, watcher.id));
     actions.append(button);
   }

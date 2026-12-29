@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import {
   addSeenIds, createWatcherRepository, findWatcherJob, initialWatcherState, recordWatcherSuccess, resetBaseline,
 } from '../watchers/repository.js';
+import { watcherStateSummary } from '../watchers/summary.js';
 import { AUDIO_LANGUAGES } from '../downloader.js';
 import { normalizeSourceUrl, CHANNEL_VIDEO_TABS, sourceIdentity } from '../watchers/listing.js';
 import { sanitizeDriveFolderName } from './helpers.js';
@@ -217,6 +218,7 @@ export function toSummary(w) {
   const log = w.uploadLog || [];
   const last = log.length ? log[log.length - 1] : null;
   return {
+    ...watcherStateSummary(w),
     id: w.id,
     type: w.type,
     name: w.name,
@@ -232,10 +234,7 @@ export function toSummary(w) {
     seeded: w.seeded,
     configVersion: w.configVersion ?? 1,
     sourceRevision: w.sourceRevision ?? 1,
-    baselineStatus: w.baselineStatus || (w.seeded ? 'ready' : 'awaiting'),
-    baselineAt: w.baselineAt ?? null,
     playlistAddAt: w.playlistAddAt ?? WATCHER_DEFAULTS.playlistAddAt,
-    lastSuccessAt: w.lastSuccessAt ?? null,
     seenCount: (w.seenVideoIds || []).length,
     uploadsCount: log.length,
     lastUploadAt: last?.at || 0,
@@ -249,7 +248,6 @@ export function toSummary(w) {
     recentErrors: (w.recentErrors || []).slice(0, MAX_RECENT_ERRORS),
     lastCheckAt: w.lastCheckAt || 0,
     lastStatus: w.lastStatus || 'never',
-    lastError: w.lastError || '',
     createdAt: w.createdAt,
     updatedAt: w.updatedAt,
   };

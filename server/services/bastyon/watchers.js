@@ -22,6 +22,7 @@ import { normalizeSourceUrl, CHANNEL_VIDEO_TABS, sourceIdentity } from '../watch
 export { normalizeSourceUrl, CHANNEL_VIDEO_TABS };
 import { quotaStatus } from '../watchers/ordering.js';
 export { quotaWindowMs } from '../watchers/ordering.js';
+import { watcherStateSummary } from '../watchers/summary.js';
 import { AUDIO_LANGUAGES } from '../downloader.js';
 
 const WATCHERS_PATH = join(DATA_DIR, 'bastyon-watchers.json');
@@ -239,6 +240,7 @@ export function normalizeTags(input) {
 export function toSummary(w) {
   const quota = quotaStatus(w);
   return {
+    ...watcherStateSummary(w),
     id: w.id,
     type: w.type,
     name: w.name,
@@ -256,19 +258,16 @@ export function toSummary(w) {
     seeded: w.seeded,
     configVersion: w.configVersion ?? 1,
     sourceRevision: w.sourceRevision ?? 1,
-    baselineStatus: w.baselineStatus || (w.seeded ? 'ready' : 'awaiting'),
-    baselineAt: w.baselineAt ?? null,
     playlistAddAt: w.playlistAddAt ?? WATCHER_DEFAULTS.playlistAddAt,
-    lastSuccessAt: w.lastSuccessAt ?? null,
     seenCount: (w.seenVideoIds || []).length,
     uploadsInWindow: quota.successful,
     nextQuotaAt: quota.nextQuotaAt,
+    availableQuota: quota.remaining,
     lastEntryCount: w.lastEntryCount || 0,
     maxEntriesSeen: w.maxEntriesSeen || 0,
     recentErrors: (w.recentErrors || []).slice(0, MAX_RECENT_ERRORS),
     lastCheckAt: w.lastCheckAt || 0,
     lastStatus: w.lastStatus || 'never',
-    lastError: w.lastError || '',
     createdAt: w.createdAt,
     updatedAt: w.updatedAt,
   };

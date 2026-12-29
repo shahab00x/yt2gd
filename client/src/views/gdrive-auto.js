@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { fillOptions, externalLink } from '../dom.js';
 import { watcherCard, watcherMeta } from './watcher-card.js';
+import { confirmWatcherCheck, confirmWatcherReset, saveWatcherEdit, watcherStateLabel } from './watcher-controls.js';
 
 const AUDIO_TRACKS = [
   { value: 'original', label: 'Original (default)' },
@@ -128,6 +129,13 @@ export function renderGdriveAuto(username, onNavigate) {
                 <option value="playlist">📋 YouTube playlist</option>
               </select>
             </div>
+            <div id="watcher-direction-group" class="form-group" hidden>
+              <label for="watcher-direction">New playlist videos appear at the</label>
+              <select id="watcher-direction" class="form-control">
+                <option value="start">Start of the playlist</option>
+                <option value="end">End of the playlist</option>
+              </select>
+            </div>
             <div class="form-group" style="grid-column: 1 / -1;">
               <label for="watcher-url">Source URL</label>
               <input id="watcher-url" class="form-control" type="url" placeholder="https://www.youtube.com/@somechannel/videos or …/streams" />
@@ -197,6 +205,11 @@ export function renderGdriveAuto(username, onNavigate) {
 
   // ---------------- Navigation ----------------
   fillOptions(document.getElementById('watcher-audio'), AUDIO_TRACKS, 'original');
+  const direction = document.getElementById('watcher-direction');
+  const directionGroup = document.getElementById('watcher-direction-group');
+  const syncDirection = () => { directionGroup.hidden = document.getElementById('watcher-type').value !== 'playlist'; };
+  direction.value = 'start';
+  syncDirection();
 
   document.getElementById('nav-dashboard').addEventListener('click', () => onNavigate('dashboard'));
   document.getElementById('nav-bastyon').addEventListener('click', () => onNavigate('bastyon'));
@@ -266,75 +279,52 @@ export function renderGdriveAuto(username, onNavigate) {
         watcherMeta(`🎞 ${w.quality} ${w.format} · 🔊 ${w.audioLanguage} · 🔁 every ${w.checkIntervalMinutes} min · 📦 selection limit ${w.keepFiles} · 🗂 ${w.driveFileCount ?? 0} file(s) in the Drive folder`),
         watcherMeta(`🕒 checked ${timeAgo(w.lastCheckAt)} · 📤 ${w.uploadsCount || 0} upload(s)${lastUpload} · 📦 ${w.seenCount || 0} video(s) remembered`),
       ];
+      details.push(watcherMeta(watcherStateLabel(w)));
       return watcherCard(w, { checking: Boolean(state.checking[w.id]), details, onAction: handleWatcherAction });
     }));
   }
 
   async function handleWatcherAction(action, id) {
+    const watcher = state.watchers.find(item => item.id === id);
+    if (!watcher) return;
     if (action === 'edit') return startEdit(id);
-
-    if (action === 'reset') {
-      const w = state.watchers.find((x) => x.id === id);
-      if (!confirm(`Reset history for "${w?.name || id}"? The next check establishes a new baseline. Previous uploads and Drive files are preserved.`)) return;
-      try {
-        await api.gdriveAuto.watchers.reset(id);
-        await loadWatchers();
-      } catch (e) { alert(`❌ ${e.message}`); }
-      return;
-    }
-
-    if (action === 'delete') {
-      const w = state.watchers.find((x) => x.id === id);
-      if (!confirm(`Delete watcher "${w?.name || id}"? Its Drive folder and files are left untouched.`)) return;
-      try {
-        await api.gdriveAuto.watchers.remove(id);
+    const watcherApi = api.gdriveAuto.watchers;
+    try {
+      if (action === 'reset') {
+        if (await confirmWatcherReset(watcherApi, watcher)) await loadWatchers();
+        return;
+      }
+      if (action === 'delete') {
+        if (!confirm(`Delete watcher "${watcher.name}"? Previous deliveries remain available at their destination.`)) return;
+        await watcherApi.remove(id);
         if (state.editingId === id) resetForm();
         await loadWatchers();
-      } catch (e) { alert(`❌ ${e.message}`); }
-      return;
-    }
-
-    if (action === 'toggle') {
-      const w = state.watchers.find((x) => x.id === id);
-      try {
-        await api.gdriveAuto.watchers.update(id, { enabled: !w.enabled });
+        return;
+      }
+      if (action === 'toggle') {
+        await watcherApi.update(id, { enabled: !watcher.enabled, configVersion: watcher.configVersion });
         await loadWatchers();
-        if (!w.enabled) {
-          await handleWatcherAction('check', id);
-        }
-      } catch (e) { alert(`❌ ${e.message}`); }
-      return;
-    }
-
-    if (action === 'check') {
+        return;
+      }
+      if (state.checking[id]) return;
       state.checking[id] = true;
       renderWatchersList();
-      try {
-        const res = await api.gdriveAuto.watchers.checkNow(id);
-        const r = res.result || {};
-        if (r.skipped) {
-          alert('Check skipped.');
-        } else if (r.setupError) {
-          alert(`❌ Check failed: ${r.setupError}`);
-        } else if (r.abortedUnstable) {
-          alert(`⚠️ ${r.warnings?.[0] || 'Listing looked truncated; nothing was uploaded.'}`);
-        } else if (r.seeded) {
-          alert(`✅ First check complete — remembered ${r.discovered} existing video(s). Only future videos will upload.`);
-        } else {
-          const parts = [
-            `${r.uploaded?.length || 0} uploaded`,
-            `${r.failed?.length || 0} failed`,
-          ];
-          if (r.skippedExisting) parts.push(`${r.skippedExisting} already on Drive`);
-          if (r.skippedByDate) parts.push(`${r.skippedByDate} old (before creation)`);
-          if (r.skippedBacklog) parts.push(`${r.skippedBacklog} older backlog skipped`);
-          const warning = r.warnings?.length ? ` ⚠️ ${r.warnings[0]}` : '';
-          alert(`✅ Checked ${r.checked || 0} video(s): ${parts.join(', ')}.${warning}`);
-        }
-      } catch (e) { alert(`❌ ${e.message}`); }
-      finally {
+      const approved = action === 'preview' || !watcher.enabled || watcher.baselineStatus === 'review';
+      const response = approved
+        ? await confirmWatcherCheck(watcherApi, watcher)
+        : await watcherApi.checkNow(id, { configVersion: watcher.configVersion });
+      const result = response?.result;
+      if (!result) return;
+      if (result.review) alert('The listing needs review. Open Preview to see the proposed changes.');
+      else if (result.setupError) alert(result.setupError);
+      else if (result.reason === 'vault_locked') alert('Discovery is saved. Unlock the Bastyon vault when you are ready to deliver.');
+      else if (result.skipped) alert('The check stopped because the watcher or worker state changed.');
+      else alert(`Checked ${result.checked || 0} video(s). Delivered ${result.uploaded?.length || 0}. Failed ${result.failed?.length || 0}.`);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      if (action === 'preview' || action === 'check') {
         delete state.checking[id];
-        renderWatchersList();
         await loadWatchers();
       }
     }
@@ -383,7 +373,10 @@ export function renderGdriveAuto(username, onNavigate) {
     }
   });
 
-  document.getElementById('watcher-type').addEventListener('change', () => syncTypeHint());
+  document.getElementById('watcher-type').addEventListener('change', () => {
+    syncTypeHint();
+    syncDirection();
+  });
 
   formatInput.addEventListener('change', syncFormatUi);
   document.getElementById('watcher-save-btn').addEventListener('click', saveWatcher);
@@ -397,6 +390,7 @@ export function renderGdriveAuto(username, onNavigate) {
       format: document.getElementById('watcher-format').value,
       quality: document.getElementById('watcher-quality').value,
       audioLanguage: document.getElementById('watcher-audio').value,
+      playlistAddAt: direction.value,
       checkIntervalMinutes: Number(document.getElementById('watcher-interval').value),
       keepFiles: Number(document.getElementById('watcher-keep').value),
       initialMode: document.getElementById('watcher-first-latest').checked ? 'latest' : 'future',
@@ -419,7 +413,10 @@ export function renderGdriveAuto(username, onNavigate) {
       let watcher;
       let warning = '';
       if (state.editingId) {
-        const res = await api.gdriveAuto.watchers.update(state.editingId, payload);
+        const current = state.watchers.find(item => item.id === state.editingId);
+        if (!current) throw new Error('The watcher is no longer available.');
+        const res = await saveWatcherEdit(api.gdriveAuto.watchers, current, payload);
+        if (!res) return;
         watcher = res.watcher;
         warning = res.warning || '';
         showFormMsg('ok', `✅ Watcher "${watcher.name}" updated.${warning ? ` ${warning}` : ''}`);
@@ -430,7 +427,7 @@ export function renderGdriveAuto(username, onNavigate) {
           'ok',
           `✅ Watcher "${watcher.name}" added. ${payload.initialMode === 'latest'
             ? 'The first check will upload the newest existing video.'
-            : 'The first check will remember existing videos; only future uploads will go to Drive.'}`,
+            : 'Future-only monitoring starts when the baseline is accepted.'}`,
         );
       }
       resetForm({ keepMsg: true });
@@ -450,6 +447,8 @@ export function renderGdriveAuto(username, onNavigate) {
     document.getElementById('watcher-form-title').textContent = `✏️ Edit Watcher — ${w.name}`;
     document.getElementById('watcher-name').value = w.name || '';
     document.getElementById('watcher-type').value = w.type || 'channel';
+    direction.value = w.playlistAddAt || 'start';
+    syncDirection();
     document.getElementById('watcher-url').value = w.sourceUrl || '';
     document.getElementById('watcher-format').value = w.format || 'video';
     document.getElementById('watcher-quality').value = w.quality || 'best';
@@ -472,6 +471,8 @@ export function renderGdriveAuto(username, onNavigate) {
     document.getElementById('watcher-form-title').textContent = '＋ Add Watcher';
     document.getElementById('watcher-name').value = '';
     document.getElementById('watcher-type').value = 'channel';
+    direction.value = 'start';
+    syncDirection();
     document.getElementById('watcher-url').value = '';
     document.getElementById('watcher-format').value = 'video';
     document.getElementById('watcher-quality').value = 'best';

@@ -129,8 +129,9 @@ export const api = {
       create: (data) => request('POST', '/bastyon/watchers', data),
       update: (id, data) => request('PUT', `/bastyon/watchers/${id}`, data),
       remove: (id) => request('DELETE', `/bastyon/watchers/${id}`),
-      checkNow: (id) => request('POST', `/bastyon/watchers/${id}/check`),
-      reset: (id) => request('POST', `/bastyon/watchers/${id}/reset`),
+      preview: (id, action, patch) => request('POST', `/bastyon/watchers/${id}/preview`, { action, patch }),
+      checkNow: (id, options) => request('POST', `/bastyon/watchers/${id}/check`, options),
+      reset: (id, confirmation) => request('POST', `/bastyon/watchers/${id}/reset`, confirmation),
     },
   },
 
@@ -144,8 +145,9 @@ export const api = {
       create: (data) => request('POST', '/gdrive/watchers', data),
       update: (id, data) => request('PUT', `/gdrive/watchers/${id}`, data),
       remove: (id) => request('DELETE', `/gdrive/watchers/${id}`),
-      checkNow: (id) => request('POST', `/gdrive/watchers/${id}/check`),
-      reset: (id) => request('POST', `/gdrive/watchers/${id}/reset`),
+      preview: (id, action, patch) => request('POST', `/gdrive/watchers/${id}/preview`, { action, patch }),
+      checkNow: (id, options) => request('POST', `/gdrive/watchers/${id}/check`, options),
+      reset: (id, confirmation) => request('POST', `/gdrive/watchers/${id}/reset`, confirmation),
     },
   },
 };
