@@ -1,24 +1,27 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import multer from 'multer';
-import { existsSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { readFile } from 'fs/promises';
 import { newCsrfToken } from '../services/request-security.js';
-import { DATA_DIR } from '../services/runtime-paths.js';
 import { trackWork } from '../services/deployment/drain.js';
-import { loadSettings, updateGdriveSettings, updateCookiesPath } from '../services/settings.js';
+import { loadSettings, updateGdriveSettings } from '../services/settings.js';
+import {
+  CookieProfileError, MAX_COOKIE_BYTES, deleteProfile, leaseProfile, listProfiles, orderProfiles, saveProfile,
+  updateProfileHealth,
+} from '../services/cookie-profiles.js';
+import { listWatchers as bastyonWatchers } from '../services/bastyon/watchers.js';
+import { listWatchers as driveWatchers } from '../services/gdrive-auto/watchers.js';
+import { testCookieProfile } from '../services/cookie-test.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-// Cookies file upload — store in data/ directory to avoid triggering file watchers
-const cookiesStorage = multer.diskStorage({
-  destination: DATA_DIR,
-  filename: (req, file, cb) => cb(null, 'cookies.txt'),
-});
-const uploadCookies = multer({ storage: cookiesStorage });
+const uploadCookies = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_COOKIE_BYTES, files: 1, fields: 1, fieldSize: 1024, parts: 3 },
+}).single('cookies');
 
 const router = Router();
 
@@ -118,41 +121,97 @@ router.post('/settings', requireAuth, (req, res) => {
   res.json({ success: true });
 });
 
-/**
- * POST /api/auth/cookies
- * Accepts a cookies.txt file upload and stores it in the project root.
- */
-router.post('/cookies', requireAuth, trackWork(async (req, res) => {
-  loadSettings();
-  mkdirSync(DATA_DIR, { recursive: true });
-  await new Promise((resolve, reject) => {
-    uploadCookies.single('cookies')(req, res, err => err ? reject(err) : resolve());
+function profileRequest(action) {
+  return trackWork(async (req, res) => {
+    try {
+      return await action(req, res);
+    } catch (error) {
+      if (error instanceof CookieProfileError) {
+        return res.status(error.statusCode).json({ code: error.code, error: error.message, ...(error.details || {}) });
+      }
+      if (error instanceof multer.MulterError) {
+        const tooLarge = error.code === 'LIMIT_FILE_SIZE';
+        return res.status(tooLarge ? 413 : 400).json({
+          code: tooLarge ? 'COOKIES_TOO_LARGE' : 'COOKIES_INVALID',
+          error: tooLarge ? 'Cookie files must be 5 MiB or smaller.' : 'Provide a name and one cookie file.',
+        });
+      }
+      throw error;
+    }
   });
-  if (!req.file) {
-    return res.status(400).json({ error: 'No file uploaded.' });
+}
+
+async function saveUpload(req, legacy = false) {
+  await new Promise((resolve, reject) => {
+    uploadCookies(req, req.res, error => error ? reject(error) : resolve());
+  });
+  if (!req.file) throw new CookieProfileError('COOKIE_FILE_REQUIRED', 'Choose a cookies.txt file.');
+  return saveProfile({ id: req.params.id, name: req.body?.name, text: req.file.buffer, legacy });
+}
+
+function removeProfile(id) {
+  const names = [...bastyonWatchers({ summaries: false }), ...driveWatchers({ summaries: false })]
+    .filter(watcher => watcher.cookieProfileIds?.includes(id)).map(watcher => watcher.name);
+  if (names.length) {
+    const error = new CookieProfileError('PROFILE_IN_USE', 'Remove the profile from these watchers before deleting it.', 409);
+    error.details = { watchers: names };
+    throw error;
   }
-  const cookiesPath = req.file.path;
-  updateCookiesPath(cookiesPath);
-  res.json({ success: true, message: 'cookies.txt saved.' });
+  deleteProfile(id);
+}
+
+router.get('/cookie-profiles', requireAuth, profileRequest((req, res) => {
+  const settings = loadSettings();
+  res.set('Cache-Control', 'no-store').json({ profiles: listProfiles(settings), repairCode: settings.cookieMigrationError || null });
+}));
+router.post('/cookie-profiles', requireAuth, profileRequest(async (req, res) => {
+  res.status(201).json({ profile: await saveUpload(req) });
+}));
+router.put('/cookie-profiles/order', requireAuth, profileRequest((req, res) => {
+  res.json({ profiles: orderProfiles(req.body?.ids) });
+}));
+router.put('/cookie-profiles/:id', requireAuth, profileRequest(async (req, res) => {
+  res.json({ profile: await saveUpload(req) });
+}));
+router.delete('/cookie-profiles/:id', requireAuth, profileRequest((req, res) => {
+  removeProfile(req.params.id);
+  res.json({ success: true });
+}));
+router.post('/cookie-profiles/:id/test', requireAuth, profileRequest(async (req, res) => {
+  const lease = leaseProfile(req.params.id);
+  try {
+    const test = req.app.locals.testCookieProfile || testCookieProfile;
+    const status = await test({ cookiesPath: lease.path });
+    const profile = updateProfileHealth(lease, {
+      status: status === 'verified' ? 'verified' : 'unverified',
+      ...(status === 'verified' ? { lastSuccessAt: Date.now(), cooldownUntil: null } : {}),
+    });
+    if (!profile) throw new CookieProfileError('PROFILE_NOT_FOUND', 'Cookie profile not found.', 404);
+    res.json({ profile });
+  } catch (error) {
+    if (error instanceof CookieProfileError && error.code === 'PROFILE_NOT_FOUND') throw error;
+    const profile = updateProfileHealth(lease, { status: 'error', errorCode: 'COOKIE_TEST_FAILED' });
+    res.status(422).json({ code: 'COOKIE_TEST_FAILED', error: 'The cookie test could not verify access.', profile });
+  } finally {
+    lease.release();
+  }
 }));
 
-/**
- * DELETE /api/auth/cookies
- * Removes the stored cookies.txt reference from settings.
- */
-router.delete('/cookies', requireAuth, (req, res) => {
-  updateCookiesPath(null);
-  res.json({ success: true, message: 'Cookies removed.' });
-});
-
-/**
- * GET /api/auth/cookies/status
- * Returns whether a cookies.txt is currently saved.
- */
+router.post('/cookies', requireAuth, profileRequest(async (req, res) => {
+  await saveUpload(req, true);
+  res.json({ success: true, message: 'Default cookie profile saved.' });
+}));
+router.delete('/cookies', requireAuth, profileRequest((req, res) => {
+  const id = loadSettings().legacyCookieProfileId;
+  if (id) removeProfile(id);
+  res.json({ success: true, message: 'Default cookie profile removed.' });
+}));
 router.get('/cookies/status', requireAuth, (req, res) => {
   const settings = loadSettings();
-  const hasCookies = !!(settings.cookiesPath && existsSync(settings.cookiesPath));
-  res.json({ hasCookies });
+  res.set('Cache-Control', 'no-store').json({
+    hasCookies: Boolean(settings.legacyCookieProfileId && listProfiles(settings).some(profile => profile.id === settings.legacyCookieProfileId)),
+    repairCode: settings.cookieMigrationError || null,
+  });
 });
 
 /**

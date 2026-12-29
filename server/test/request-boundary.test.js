@@ -42,7 +42,7 @@ test('production API protects sessions, request bodies and streams in the normal
   assert.equal((await requestApp(app, '/api/auth/me', { headers: { ...proxyHeaders, cookie: anonymous } })).status, 401);
 
   const boundary = 'fixture-boundary';
-  const raw = `--${boundary}\r\nContent-Disposition: form-data; name="cookies"; filename="cookies.txt"\r\nContent-Type: text/plain\r\n\r\nfixture cookie data\r\n--${boundary}--\r\n`;
+  const raw = `--${boundary}\r\nContent-Disposition: form-data; name="cookies"; filename="cookies.txt"\r\nContent-Type: text/plain\r\n\r\n.youtube.com\tTRUE\t/\tTRUE\t2000000000\tSID\tfixture-cookie\r\n--${boundary}--\r\n`;
   const upload = token => requestApp(app, '/api/auth/cookies', {
     method: 'POST', raw,
     headers: { ...proxyHeaders, cookie: authenticated, 'content-type': `multipart/form-data; boundary=${boundary}`, 'x-csrf-token': token },
@@ -50,7 +50,9 @@ test('production API protects sessions, request bodies and streams in the normal
   assert.equal((await upload(fresh.json.csrfToken)).status, 403);
   assert.equal(f.exists('data/cookies.txt'), false);
   assert.equal((await upload(accepted.json.csrfToken)).status, 200);
-  assert.equal(f.read('data/cookies.txt'), 'fixture cookie data');
+  const status = await requestApp(app, '/api/auth/cookies/status', { headers: { ...proxyHeaders, cookie: authenticated } });
+  assert.equal(status.json.hasCookies, true);
+  assert.doesNotMatch(status.body, /fixture-cookie|cookies.txt/);
   assert.equal((await requestApp(app, '/api/transfer/progress', { headers: proxyHeaders })).status, 401);
   const stream = await requestApp(app, '/api/transfer/progress', { headers: { ...proxyHeaders, cookie: authenticated }, headersOnly: true });
   assert.equal(stream.status, 200);

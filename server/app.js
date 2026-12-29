@@ -1,3 +1,4 @@
+import { prepareCookieProfiles } from './services/cookie-profiles.js';
 import { repairDelivery } from './services/watchers/repair.js';
 import { mkdirSync } from 'node:fs';
 import { createApp } from './create-app.js';
@@ -71,7 +72,7 @@ function prepareStore(prepare) {
 }
 
 async function startWorkers() {
-  const settingsReady = prepareStore(migrateLegacySettings);
+  const settingsReady = prepareStore(migrateLegacySettings) && prepareStore(prepareCookieProfiles);
   prepareStore(prepareTransfers);
   const accountsReady = prepareStore(prepareAccounts);
   const draftsReady = prepareStore(prepareDrafts);

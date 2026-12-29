@@ -21,7 +21,12 @@ const settings = createJsonRepository({
       uniqueRecords(value.users, 'username', name => typeof name === 'string' && name.length > 0) &&
       value.users.every(user => typeof user.passwordHash === 'string')
     )) &&
-    (value.googleDrive === undefined || isRecord(value.googleDrive)),
+    (value.googleDrive === undefined || isRecord(value.googleDrive)) &&
+    (value.cookieProfiles === undefined || (
+      uniqueRecords(value.cookieProfiles, 'id', id => typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id)) &&
+      value.cookieProfiles.every(profile => typeof profile.version === 'string' && /^[0-9a-f-]{36}$/.test(profile.version) &&
+        typeof profile.name === 'string' && profile.name.trim().length > 0)
+    )),
 });
 
 export function migrateLegacySettings() {
@@ -47,8 +52,4 @@ export function updateGdriveSettings(gdriveConfig, batchSizeGB) {
     saved.googleDrive = { ...saved.googleDrive, ...gdriveConfig };
     if (batchSizeGB !== undefined) saved.torrentBatchSizeGB = parseFloat(batchSizeGB) || 12;
   });
-}
-
-export function updateCookiesPath(cookiesPath) {
-  updateSettings(saved => { saved.cookiesPath = cookiesPath; });
 }
