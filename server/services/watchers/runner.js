@@ -134,9 +134,13 @@ export function createWatcherRunner(watchers, kind) {
       watchers.mutateWatcher(id, watcher => {
         const current = watcher.jobs[job.id];
         if (!current) return false;
-        return completeWatcherJob(watcher, current, { ...log, videoId: current.videoId, at: now() });
+        const { cleanupPending, cleanupPaths, ...history } = log;
+        if (!completeWatcherJob(watcher, current, { ...history, videoId: current.videoId, at: now() })) return false;
+        if (cleanupPending !== undefined) Object.assign(current, { cleanupPending, cleanupPaths });
+        return true;
       });
-      result.uploaded.push({ videoId: job.videoId, ...log });
+      const { cleanupPaths, cleanupPending, ...receipt } = log;
+      result.uploaded.push({ videoId: job.videoId, ...receipt });
     }
 
     function fail(job, error, fields) {

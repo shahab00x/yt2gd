@@ -99,6 +99,12 @@ export async function probePeertubeHosts(hosts, concurrency = PROBE_CONCURRENCY)
 }
 
 export class MediaUploadError extends Error {}
+class MediaConnectionError extends MediaUploadError {}
+
+export function validMediaUrl(value) {
+  return typeof value === 'string' && /^peertube:\/\/[a-zA-Z0-9.-]+(?::[0-9]+)?\/[a-zA-Z0-9_-]+$/.test(value) &&
+    URL.canParse(value);
+}
 
 function guessMime(filePath) {
   const ext = extname(filePath).toLowerCase();
@@ -154,54 +160,42 @@ export async function uploadImage(filePath, { account = null, hosts = null } = {
 
   const fileBytes = readFileSync(filePath);
   const b64Data = `data:${mimeType};base64,` + fileBytes.toString('base64');
-  const failures = [];
-
-  // Attempt 1: PeerTube images/upload (official first choice, needs a token).
+  // Fall through only when no upload request has been sent.
   if (account) {
     let candidates = Array.isArray(hosts) && hosts.length ? hosts : null;
     if (!candidates) {
       const dynamic = await fetchPeertubeInstances();
       const probed = dynamic.length ? await probePeertubeHosts(dynamic) : [];
-      candidates = [...probed, ...PEERTUBE_HOSTS].filter((h, i, arr) => arr.indexOf(h) === i);
+      candidates = [...new Set([...probed, ...PEERTUBE_HOSTS])];
     }
     for (const host of candidates.slice(0, 3)) {
       const normalizedHost = String(host).replace(/\/+$/, '');
+      let token;
       try {
-        const token = await getPeertubeToken(account, normalizedHost, 30);
-        const resp = await axios.post(`${normalizedHost}/api/v1/images/upload`, new URLSearchParams({ base64: b64Data }), {
-          headers: { Authorization: `Bearer ${token}` },
-          timeout: 30_000,
-          maxBodyLength: Infinity,
-        });
-        const url = absolutizeImageUrl(resp.data && resp.data.url);
-        if (resp.status === 200 && url) return url;
-        throw new MediaUploadError(`unexpected response (${resp.status})`);
-      } catch (e) {
-        failures.push(`${normalizedHost} images/upload: ${e.message}`);
+        token = await getPeertubeToken(account, normalizedHost, 30);
+      } catch {
+        continue;
       }
-    }
-  }
-
-  // Attempt 2: up1 (no auth beyond the public api_key).
-  for (const up1 of UP1_HOSTS) {
-    try {
-      const resp = await axios.post(up1, new URLSearchParams({ file: splitRawBase64(b64Data), api_key: UP1_API_KEY }), {
-        timeout: 30_000,
-        maxBodyLength: Infinity,
+      const resp = await axios.post(`${normalizedHost}/api/v1/images/upload`, new URLSearchParams({ base64: b64Data }), {
+        headers: { Authorization: `Bearer ${token}` },
+        timeout: 30_000, maxRedirects: 0, maxBodyLength: Infinity,
       });
-      const url = parseUp1Response(resp.data);
+      const url = absolutizeImageUrl(resp.data?.url);
       if (resp.status === 200 && url) return url;
-      throw new MediaUploadError(`unexpected response (${resp.status})`);
-    } catch (e) {
-      failures.push(`${up1}: ${e.message}`);
+      throw new MediaUploadError('PeerTube did not confirm the image upload.');
     }
   }
 
-  throw new MediaUploadError(`All image upload endpoints failed: ${failures.join('; ')}`);
+  const resp = await axios.post(UP1_HOSTS[0], new URLSearchParams({ file: splitRawBase64(b64Data), api_key: UP1_API_KEY }), {
+    timeout: 30_000, maxRedirects: 0, maxBodyLength: Infinity,
+  });
+  const url = parseUp1Response(resp.data);
+  if (url) return url;
+  throw new MediaUploadError('The image service did not confirm the upload.');
 }
 
 function requireExists(p) {
-  try { statSync(p); return true; } catch { return false; }
+  try { return statSync(p).isFile(); } catch { return false; }
 }
 
 /** Upload multiple local images sequentially and return their HTTP URLs. */
@@ -237,6 +231,7 @@ export async function setVideoThumbnail(host, token, videoUuid, thumbnailPath) {
     resp = await axios.put(`${normalizedHost}/api/v1/videos/${videoUuid}`, form, {
       headers: { Authorization: `Bearer ${token}`, ...form.getHeaders() },
       timeout: 120_000,
+      maxRedirects: 0,
       maxBodyLength: Infinity,
     });
   } catch (e) {
@@ -340,7 +335,10 @@ export async function getPeertubeChannelId(token, host, timeout = 10) {
  * `opts.thumbnailPath` attaches the cover (thumbnailfile) and preview (previewfile)
  * fields, mirroring the Bastyon desktop client; `opts.title` sets the video name.
  */
-export async function uploadToPeertube(filePath, account, host, onProgress = null, { thumbnailPath = null, title = '' } = {}) {
+export async function uploadToPeertube(filePath, account, host, onProgress = null, {
+  thumbnailPath = null, title = '', signal, beforeUpload = () => {}, beforeChunk = () => {},
+  onMediaReady = () => {},
+} = {}) {
   if (!requireExists(filePath)) throw new MediaUploadError(`Video file not found: ${filePath}`);
 
   const fileSize = statSync(filePath).size;
@@ -355,9 +353,8 @@ export async function uploadToPeertube(filePath, account, host, onProgress = nul
   try {
     token = await getPeertubeToken(account, normalizedHost, 30);
     channelId = await getPeertubeChannelId(token, normalizedHost, 30);
-  } catch (e) {
-    if (e instanceof MediaUploadError) throw new MediaUploadError(`${normalizedHost}: ${e.message}`);
-    throw new MediaUploadError(`${normalizedHost}: PeerTube authentication failed: ${e.message}`);
+  } catch {
+    throw new MediaConnectionError('Could not authenticate with the PeerTube host.');
   }
 
   const videoTitle = String(title || '').trim();
@@ -389,36 +386,12 @@ export async function uploadToPeertube(filePath, account, host, onProgress = nul
     form.append('name', uniqueName);
     appendThumbnailFields(form);
 
-    const maxRetries = 3;
-    let lastErr = null;
-    for (let attempt = 0; attempt < maxRetries; attempt++) {
-      try {
-        const uploadResp = await axios.post(`${normalizedHost}/api/v1/videos/upload`, form, {
-          headers: { ...headers, ...form.getHeaders() },
-          timeout: 600_000,
-          maxContentLength: Infinity,
-          maxBodyLength: Infinity,
-        });
-        if (uploadResp.status === 200) {
-          respData = uploadResp.data;
-        } else {
-          throw new MediaUploadError(
-            `${normalizedHost}: PeerTube upload failed (${uploadResp.status}): ${JSON.stringify(uploadResp.data).slice(0, 500)}`
-          );
-        }
-        break;
-      } catch (e) {
-        lastErr = e;
-        if (attempt < maxRetries - 1) {
-          const wait = (2 ** attempt) * 5;
-          if (onProgress) onProgress({ phase: 'upload', label: `Upload retry ${attempt + 1}/${maxRetries} after ${wait}s...` });
-          await new Promise((r) => setTimeout(r, wait * 1000));
-        }
-      }
-    }
-    if (respData == null && lastErr) {
-      throw new MediaUploadError(`${normalizedHost}: PeerTube upload failed after ${maxRetries} retries: ${lastErr.message}`);
-    }
+    beforeUpload();
+    const response = await axios.post(`${normalizedHost}/api/v1/videos/upload`, form, {
+      headers: { ...headers, ...form.getHeaders() },
+      timeout: 600_000, maxRedirects: 0, maxContentLength: Infinity, maxBodyLength: Infinity, signal,
+    });
+    if (response.status === 200) respData = response.data;
   } else {
     // Resumable upload for large files (> 50MB)
     if (onProgress) onProgress({ phase: 'upload', label: `Uploading video (${fileSizeMb.toFixed(2)}MB) via resumable upload...` });
@@ -435,32 +408,22 @@ export async function uploadToPeertube(filePath, account, host, onProgress = nul
     initData.append('privacy', '1');
     appendThumbnailFields(initData);
 
-    let initResp;
-    try {
-      initResp = await axios.post(`${normalizedHost}/api/v1/videos/upload-resumable`, initData, {
-        headers: { ...initHeaders, ...initData.getHeaders() },
-        timeout: 60_000,
-      });
-    } catch (e) {
-      throw new MediaUploadError(`${normalizedHost}: Resumable upload init request failed: ${e.message}`);
-    }
-    if (![200, 201].includes(initResp.status)) {
-      throw new MediaUploadError(
-        `${normalizedHost}: Resumable upload init failed (${initResp.status}): ${JSON.stringify(initResp.data).slice(0, 500)}`
-      );
-    }
+    beforeUpload();
+    const initResp = await axios.post(`${normalizedHost}/api/v1/videos/upload-resumable`, initData, {
+      headers: { ...initHeaders, ...initData.getHeaders() }, timeout: 60_000, maxRedirects: 0, signal,
+    });
+    if (![200, 201].includes(initResp.status)) throw new MediaUploadError('PeerTube did not initialize the upload.');
 
     const location = initResp.headers.location || initResp.headers.Location || '';
     const uploadIdMatch = location.match(/upload_id=([^&]+)/);
     if (!uploadIdMatch) {
-      throw new MediaUploadError(`${normalizedHost}: Resumable upload init response missing upload_id in Location header: '${location}'`);
+      throw new MediaUploadError('PeerTube did not return an upload identifier.');
     }
-    const uploadId = uploadIdMatch[1];
+    const uploadId = new URLSearchParams('upload_id=' + uploadIdMatch[1]).get('upload_id');
 
     const chunkSize = 1024 * 1024; // 1MB chunks
-    const putUrl = `${normalizedHost}/api/v1/videos/upload-resumable?upload_id=${uploadId}`;
+    const putUrl = `${normalizedHost}/api/v1/videos/upload-resumable?upload_id=${encodeURIComponent(uploadId)}`;
     let currentOffset = 0;
-    let completed = false;
 
     while (currentOffset < fileSize) {
       const endByte = Math.min(currentOffset + chunkSize, fileSize) - 1;
@@ -472,69 +435,17 @@ export async function uploadToPeertube(filePath, account, host, onProgress = nul
         'Content-Type': 'application/octet-stream',
       };
 
-      const maxAttempts = 5;
-      let success = false;
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        try {
-          const putResp = await axios.put(putUrl, createReadStream(filePath, { start: currentOffset, end: endByte }), {
-            headers: chunkHeaders,
-            timeout: 120_000,
-            maxContentLength: Infinity,
-            maxBodyLength: Infinity,
-            // PeerTube signals "continue" with HTTP 308, which axios would otherwise treat as an
-            // error (its default validateStatus only accepts 2xx). Python's requests passes 3xx
-            // through, so match that behavior.
-            validateStatus: (s) => s >= 200 && s < 400,
-          });
-          if ([200, 308].includes(putResp.status)) {
-            if (putResp.status === 200) {
-              respData = putResp.data;
-              completed = true;
-            }
-            currentOffset = endByte + 1;
-            success = true;
-            break;
-          }
-        } catch (e) {
-          console.warn(`[Bastyon] Resumable chunk upload exception on attempt ${attempt + 1}/${maxAttempts}: ${e.message}`);
-        }
-
-        // Network drop or PUT failure — query GET status to resync current offset
-        if (onProgress) onProgress({ phase: 'upload', label: `Interruption detected; checking progress for upload_id=${uploadId}...` });
-        await new Promise((r) => setTimeout(r, 2000));
-        try {
-          const statusResp = await axios.get(putUrl, { headers: { Authorization: `Bearer ${token}` }, timeout: 30_000 });
-          if (statusResp.status === 200) {
-            respData = statusResp.data;
-            currentOffset = fileSize;
-            completed = true;
-            success = true;
-            break;
-          } else if (statusResp.status === 308) {
-            const rangeHdr = statusResp.headers.range || statusResp.headers.Range || '';
-            const rangeMatch = rangeHdr.match(/bytes=0-(\d+)/);
-            if (rangeMatch) {
-              currentOffset = parseInt(rangeMatch[1], 10) + 1;
-              if (onProgress) onProgress({ phase: 'upload', label: `Resynced offset to byte ${currentOffset} from server Range header.` });
-              success = true;
-              break;
-            }
-          }
-        } catch (getErr) {
-          console.warn(`[Bastyon] GET status check error: ${getErr.message}`);
-        }
+      beforeChunk();
+      const response = await axios.put(putUrl, createReadStream(filePath, { start: currentOffset, end: endByte }), {
+        headers: chunkHeaders, timeout: 120_000, maxRedirects: 0, maxBodyLength: Infinity, signal,
+        validateStatus: status => status === 200 || status === 308,
+      });
+      if (response.status === 200) {
+        respData = response.data;
+        break;
       }
-
-      if (!success) {
-        throw new MediaUploadError(`${normalizedHost}: Resumable upload failed at byte ${currentOffset} after ${maxAttempts} attempts`);
-      }
-      if (onProgress && fileSize > 0) {
-        onProgress({ phase: 'upload', percent: Math.round((currentOffset / fileSize) * 100) });
-      }
-    }
-
-    if (!completed && respData == null) {
-      throw new MediaUploadError(`${normalizedHost}: Resumable upload did not complete`);
+      currentOffset = endByte + 1;
+      onProgress?.({ phase: 'upload', percent: Math.round(currentOffset / fileSize * 100) });
     }
   }
 
@@ -554,7 +465,9 @@ export async function uploadToPeertube(filePath, account, host, onProgress = nul
     }
   }
 
-  if (vuuid) {
+  const mediaUrl = `peertube://${hostDomain}/${vuuid || ''}`;
+  if (validMediaUrl(mediaUrl)) {
+    onMediaReady(mediaUrl);
     // Uniform cover step for BOTH upload paths: the resumable-init flow drops
     // attached thumbnails, so (re)apply the cover via the update endpoint.
     // Warn-only — the video itself uploaded fine.
@@ -562,13 +475,13 @@ export async function uploadToPeertube(filePath, account, host, onProgress = nul
       try {
         await setVideoThumbnail(normalizedHost, token, vuuid, thumbnailPath);
       } catch (e) {
-        console.warn(`[Bastyon] Video cover update failed on ${normalizedHost} (continuing): ${e.message}`);
+        console.warn('[Bastyon] Video cover update was not confirmed.');
       }
     }
-    return `peertube://${hostDomain}/${vuuid}`;
+    return mediaUrl;
   }
 
-  throw new MediaUploadError(`${normalizedHost}: PeerTube upload response missing video UUID: ${JSON.stringify(respData).slice(0, 500)}`);
+  throw new MediaUploadError('PeerTube upload response did not identify the video.');
 }
 
 /** Upload a video file to PeerTube, trying fallback hosts unless one is specified. */
@@ -586,18 +499,13 @@ export async function uploadVideo(filePath, account, peertubeHost = null, onProg
     // they accept uploads in practice.
     hosts = [...probed, ...PEERTUBE_HOSTS].filter((h, i, arr) => arr.indexOf(h) === i);
   }
-  const failures = [];
   for (const host of hosts) {
-    const normalizedHost = String(host).replace(/\/+$/, '');
+    opts.signal?.throwIfAborted();
     try {
-      return await uploadToPeertube(filePath, account, normalizedHost, onProgress, opts);
-    } catch (e) {
-      // uploadToPeertube already prefixes some errors with the host — avoid doubling it.
-      const msg = e.message || String(e);
-      const failure = msg.startsWith(normalizedHost) ? msg : `${normalizedHost}: ${msg}`;
-      failures.push(failure);
-      console.warn(`[Bastyon] PeerTube upload failed on ${normalizedHost}: ${msg}`);
+      return await uploadToPeertube(filePath, account, host, onProgress, opts);
+    } catch (error) {
+      if (!(error instanceof MediaConnectionError)) throw error;
     }
   }
-  throw new MediaUploadError('All PeerTube hosts failed: ' + failures.join('; '));
+  throw new MediaConnectionError('Could not authenticate with any available PeerTube host.');
 }

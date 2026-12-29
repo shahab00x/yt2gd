@@ -97,4 +97,55 @@ test('locked discovery persists pending jobs, enforces overlap and stops stale d
   await runWatcherCheck(channel.id, channelOptions);
   assert.equal(dateCalls, 1);
   assert.equal(watchers.findJob(channel.id, D.videoId).phase, 'succeeded');
+
+  const real = watchers.createWatcher({
+    type: 'playlist', name: 'checkpoint fixture', accountId: 'fixture',
+    sourceUrl: 'https://www.youtube.com/playlist?list=PLcheckpoint',
+  });
+  let receiptDuringCleanup;
+  let phaseDuringUpload;
+  let txDuringBroadcast;
+  let uploadCount = 0;
+  const txid = '1'.repeat(64);
+  const { publishDraftById } = await import('../bastyon/publisher.js');
+  const injected = {
+    getAccount: id => ({ id, address: 'fixture' }),
+    unlockAccount: () => ({ address: 'fixture' }),
+    createRpc: () => ({
+      getUtxos: async () => [{ confirmations: 1, amount: 10_000 }],
+      broadcast: async () => {
+        txDuringBroadcast = watchers.findJob(real.id, D.videoId).expectedTxid;
+        return txid;
+      },
+    }),
+    upload: async (_, __, ___, ____, { beforeUpload, onMediaReady }) => {
+      beforeUpload();
+      phaseDuringUpload = watchers.findJob(real.id, D.videoId).phase;
+      uploadCount++;
+      onMediaReady('peertube://fake.example/video');
+    },
+    sign: () => ({ txid }),
+    unlink: async () => {
+      const current = watchers.getWatcher(real.id);
+      receiptDuringCleanup = { phase: watchers.findJob(real.id, D.videoId).phase, quota: current.quotaEvents.length };
+    },
+  };
+  const realOptions = {
+    ...options,
+    publishVideo: (draftId, publishOptions) => {
+      drafts.updateDraft(draftId, { transcode: false });
+      return publishDraftById(draftId, { ...publishOptions, services: injected });
+    },
+  };
+  entries = [A];
+  await runWatcherCheck(real.id, realOptions);
+  entries = [A, D];
+  await runWatcherCheck(real.id, realOptions);
+  await runWatcherCheck(real.id, realOptions);
+  assert.deepEqual(receiptDuringCleanup, { phase: 'succeeded', quota: 1 });
+  assert.equal(phaseDuringUpload, 'uploading');
+  assert.equal(txDuringBroadcast, txid);
+  assert.equal(uploadCount, 1);
+  assert.equal(watchers.getWatcher(real.id).uploadLog.length, 1);
+  assert.equal(drafts.getDraft(watchers.findJob(real.id, D.videoId).draftId).status, 'published');
 });

@@ -39,23 +39,23 @@ export class BastyonRpcClient {
   }
 
   /** Execute a JSON-RPC request and handle errors, attempting fallback nodes if needed. */
-  async _call(method, params) {
+  async _call(method, params, { write = false, signal } = {}) {
     let lastException = null;
-    for (const node of this.nodes) {
+    const nodes = write ? [this.lastReadNode || this.nodes[0]] : this.nodes;
+    for (const node of nodes) {
       const endpoint = `${node}/rpc/${method}`;
       const payload = { method, parameters: params };
       const headers = { 'Content-Type': 'application/json' };
 
       let data;
       try {
-        const resp = await axios.post(endpoint, payload, { headers, timeout: this.timeout });
+        const resp = await axios.post(endpoint, payload, { headers, timeout: this.timeout, signal, ...(write ? { maxRedirects: 0 } : {}) });
         data = resp.data;
       } catch (e) {
         // Attempt to salvage a JSON body (proxy nodes may return errors with 200)
         if (e.response && e.response.data) {
           data = e.response.data;
         } else {
-          console.warn(`[Bastyon RPC] Node call to ${node} failed (${e.message}). Trying next node...`);
           lastException = e;
           continue;
         }
@@ -71,6 +71,7 @@ export class BastyonRpcClient {
         this._handleRpcError(code, msg, err);
       }
 
+      if (!write && data) this.lastReadNode = node;
       if (data && data.data !== undefined && data.result === 'success') {
         return data.data;
       }
@@ -124,8 +125,8 @@ export class BastyonRpcClient {
   }
 
   /** Broadcast signed transaction and JSON payload to node via sendrawtransactionwithmessage RPC. */
-  async broadcast(signedTx) {
-    const txid = await this._call('sendrawtransactionwithmessage', [signedTx.rawHex, signedTx.payloadJson, '']);
+  async broadcast(signedTx, { signal } = {}) {
+    const txid = await this._call('sendrawtransactionwithmessage', [signedTx.rawHex, signedTx.payloadJson, ''], { write: true, signal });
     return String(txid);
   }
 }

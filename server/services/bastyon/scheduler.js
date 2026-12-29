@@ -54,9 +54,13 @@ export function runWatcherCheck(id, {
       const next = check();
       if (!getAccount(next.accountId)) throw new WatcherRunError('WATCHER_STALE', 'The destination account changed during the check.');
       let draft = job.draftId && drafts.getDraft(job.draftId);
-      let dispatched = false;
+      let publishing = false;
       try {
-        if (!draft || !draft.filePath || !existsSync(draft.filePath)) {
+        if (ready.mediaUrl && !draft) {
+          fail(job, new Error('The saved media has no linked draft.'), { phase: 'review', errorCode: 'DRAFT_MISSING' });
+          continue;
+        }
+        if (!ready.mediaUrl && (!draft || !draft.filePath || !existsSync(draft.filePath))) {
           draft ||= drafts.createDraft({
             sourceUrl: job.url, accountId: next.accountId, accountName: account.name || next.accountName,
             status: 'downloading', watcherId: id, jobId: job.id,
@@ -83,34 +87,48 @@ export function runWatcherCheck(id, {
           storeJob(job.id, { phase: 'staged', draftId: draft.id, nextAttemptAt: null });
         }
         if (!isUnlocked()) continue;
-        storeJob(job.id, { phase: 'uploading', quotaReserved: true });
         check();
-        dispatched = true;
+        publishing = true;
+        const read = () => watchers.getDeliveryJob(id, job.id);
+        const committed = log => complete(job, { draftId: draft.id, title: draft.title, ...log });
         const { txid } = await publishVideo(draft.id, {
           abortSignal: signal, watcherJobId: job.id, beforeWrite: check,
+          checkpoint: {
+            read,
+            save: patch => storeJob(job.id, patch, { receipt: true }),
+            complete: (receipt, { cleanupPending, cleanupPaths }) => committed({ cleanupPending, cleanupPaths, txid: receipt }),
+          },
         });
         if (!txid) throw new Error('The publisher did not return a receipt.');
-        complete(job, { draftId: draft.id, txid, title: draft.title });
+        if (read()?.phase !== 'succeeded') committed({ txid });
       } catch (error) {
-        if (error instanceof vault.VaultLockedError) {
-          storeJob(job.id, { phase: 'staged', quotaReserved: false }, { receipt: true });
-          continue;
-        }
+        if (error.code === 'STORE_UNAVAILABLE') throw error;
+        const saved = watchers.getDeliveryJob(id, job.id);
+        if (saved?.phase === 'succeeded') continue;
+        if (error instanceof vault.VaultLockedError || error.code === 'PUBLISH_BUSY') continue;
         if (error.code === 'WATCHER_STALE') {
-          storeJob(job.id, { phase: dispatched ? 'review' : draft?.filePath ? 'staged' : 'pending',
-            quotaReserved: dispatched, errorCode: dispatched ? 'DESTINATION_CHANGED' : null }, { receipt: true });
+          if (saved?.phase === 'downloading' && draft?.filePath) {
+            storeJob(job.id, { phase: 'staged' }, { receipt: true });
+          }
           throw error;
         }
-        if (error.code === 'STORE_UNAVAILABLE') throw error;
-        if (['INVALID_POST_TEXT', 'PAYLOAD_TOO_LARGE'].includes(error.code) && draft?.filePath) {
-          drafts.updateDraft(draft.id, { status: 'failed', error: error.message });
-          fail(job, error, { phase: 'review', errorCode: error.code, quotaReserved: false, draftId: draft.id });
+        if (publishing && ['uploading', 'broadcasting', 'review', 'cancelled'].includes(saved?.phase)) {
+          fail(job, error, { errorCode: saved.errorCode || error.code || 'PUBLICATION_UNKNOWN' });
           continue;
         }
-        if (!dispatched && draft?.status === 'downloading') drafts.deleteDraft(draft.id);
-        fail(job, error, dispatched
-          ? { phase: 'review', errorCode: 'PUBLICATION_UNKNOWN' }
-          : { phase: 'retry_wait', nextAttemptAt: now() + 60_000, draftId: draft?.status === 'downloading' ? null : draft?.id, errorCode: 'DOWNLOAD_FAILED' });
+        if (['INVALID_POST_TEXT', 'PAYLOAD_TOO_LARGE'].includes(error.code) && draft?.filePath) {
+          drafts.updateDraft(draft.id, { status: 'failed', error: error.message });
+        }
+        if (publishing || error.code === 'INVALID_POST_TEXT') {
+          fail(job, error, {
+            phase: 'failed', resumePhase: saved?.mediaUrl ? 'media_ready' : 'staged',
+            draftId: draft?.id, errorCode: error.code || 'PUBLICATION_FAILED',
+          });
+          continue;
+        }
+        if (draft?.status === 'downloading') drafts.deleteDraft(draft.id);
+        fail(job, error, { phase: 'retry_wait', nextAttemptAt: now() + 60_000,
+          draftId: draft?.status === 'downloading' ? null : draft?.id, errorCode: 'DOWNLOAD_FAILED' });
       }
     }
   });

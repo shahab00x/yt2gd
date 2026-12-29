@@ -258,12 +258,22 @@ router.get('/drafts/:id', (req, res) => {
 router.put('/drafts/:id', (req, res) => {
   const draft = drafts.getDraft(req.params.id);
   if (!draft) return res.status(404).json({ error: 'Draft not found.' });
+  const delivery = drafts.draftDelivery(draft);
+  if (delivery?.expectedTxid || ['uploading', 'broadcasting', 'succeeded'].includes(delivery?.phase)) {
+    return res.status(409).json({ error: 'The publication is in progress or requires reconciliation.' });
+  }
   if (draft.status === 'published' || draft.status === 'publishing') {
     return res.status(400).json({ error: `Cannot edit a ${draft.status} draft.` });
   }
 
   const { title, description, tags, accountId, trimStart, trimEnd, transcode } = req.body || {};
   const patch = {};
+  const mediaChanged = (accountId !== undefined && accountId !== draft.accountId) ||
+    (trimStart !== undefined && trimStart !== draft.trimStart) || (trimEnd !== undefined && trimEnd !== draft.trimEnd) ||
+    (transcode !== undefined && Boolean(transcode) !== draft.transcode);
+  if ((delivery?.mediaUrl && mediaChanged) || (draft.jobId && accountId !== undefined && accountId !== draft.accountId)) {
+    return res.status(409).json({ error: 'This publication has a fixed account or media selection.' });
+  }
 
   if (title !== undefined) patch.title = String(title);
   if (description !== undefined) patch.description = String(description);
@@ -286,6 +296,10 @@ router.put('/drafts/:id', (req, res) => {
  * DELETE /api/bastyon/drafts/:id — removes the record + its file.
  */
 router.delete('/drafts/:id', (req, res) => {
+  const draft = drafts.getDraft(req.params.id);
+  if (draft && drafts.stagingRemovalBlocked(draft)) {
+    return res.status(409).json({ error: 'The draft belongs to a watcher or needs publication review.' });
+  }
   const removed = drafts.deleteDraft(req.params.id);
   res.json({ success: removed, message: removed ? 'Draft deleted.' : 'Draft not found.' });
 });
@@ -301,7 +315,6 @@ router.delete('/drafts/:id', (req, res) => {
 router.post('/drafts/:id/publish', trackWork(async (req, res) => {
   const draft = drafts.getDraft(req.params.id);
   if (!draft) return res.status(404).json({ error: 'Draft not found.' });
-  if (draft.status === 'publishing') return res.status(400).json({ error: 'This draft is already publishing.' });
 
   const sessionId = req.session.id;
   const abortController = new AbortController();
@@ -320,7 +333,7 @@ router.post('/drafts/:id/publish', trackWork(async (req, res) => {
     if (err instanceof vault.VaultLockedError) {
       return res.status(400).json({ error: err.message });
     }
-    return res.status(err.statusCode || 500).json({ error: err.message });
+    return res.status(err.statusCode || 500).json({ error: err.message, ...(err.code ? { code: err.code } : {}) });
   }
 }));
 

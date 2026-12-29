@@ -77,6 +77,10 @@ export const prepareWatchers = repository.prepare;
 export const mutateWatcher = repository.mutateWatcher;
 export const deleteWatcher = repository.remove;
 
+export function getDeliveryJob(watcherId, id) {
+  return repository.read().watchers.find(watcher => watcher.id === watcherId)?.jobs[id] || null;
+}
+
 export function findJob(id, videoId, revision) {
   return findWatcherJob(getWatcher(id), videoId, revision);
 }

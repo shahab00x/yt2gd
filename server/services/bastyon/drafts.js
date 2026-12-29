@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 
 import { createJsonRepository, isRecord, uniqueRecords } from '../json-repository.js';
+import { getDeliveryJob } from './watchers.js';
 
 const repository = createJsonRepository({
   path: join(DATA_DIR, 'bastyon-drafts.json'),
@@ -64,6 +65,16 @@ export function updateDraft(id, patch) {
     if (!draft) return false;
     return Object.assign(draft, patch, { updatedAt: Date.now() });
   }) || null;
+}
+
+export function draftDelivery(draft) {
+  return draft.jobId ? getDeliveryJob(draft.watcherId, draft.jobId) : draft.delivery;
+}
+
+export function stagingRemovalBlocked(draft) {
+  const delivery = draftDelivery(draft);
+  return draft.status === 'publishing' || draft.jobId ||
+    delivery?.mediaUrl || ['review', 'uploading', 'broadcasting'].includes(delivery?.phase);
 }
 
 export function deleteDraft(id) {
@@ -126,17 +137,17 @@ export function stagingInfo() {
  */
 export function clearStaging() {
   const removed = repository.mutate(store => {
-    const before = store.drafts.length;
-    store.drafts = store.drafts.filter(draft => draft.status === 'published');
-    return before - store.drafts.length;
+    const removable = store.drafts.filter(draft => draft.status !== 'published' && !stagingRemovalBlocked(draft));
+    const ids = new Set(removable.map(draft => draft.id));
+    store.drafts = store.drafts.filter(draft => !ids.has(draft.id));
+    return removable;
   });
-  if (!existsSync(STAGING_DIR)) return removed;
-  try {
-    for (const entry of readdirSync(STAGING_DIR)) {
-      rmSync(join(STAGING_DIR, entry), { recursive: true, force: true });
+  for (const draft of removed) {
+    try {
+      rmSync(draftStagingDir(draft.id), { recursive: true, force: true });
+    } catch {
+      console.warn('[Bastyon] Could not clear a draft staging directory.');
     }
-  } catch (e) {
-    console.warn(`⚠️ Failed to fully clear staging dir: ${e.message}`);
   }
-  return removed;
+  return removed.length;
 }
