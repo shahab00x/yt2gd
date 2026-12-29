@@ -10,6 +10,7 @@ import { uploadFolderToGDrive } from '../services/gdrive.js';
 
 import { BIN_DIR } from '../services/runtime-paths.js';
 import { loadSettings } from '../services/settings.js';
+import { StoreUnavailableError } from '../services/json-repository.js';
 import { canDeploy } from '../services/deployment/deployment.js';
 import { DeploymentError } from '../services/deployment/runner.js';
 
@@ -109,6 +110,7 @@ router.post('/upload-files', trackWork(async (req, res) => {
       fileInfo: result
     });
   } catch (err) {
+    if (err instanceof StoreUnavailableError) return sendDeploymentError(res, err);
     console.error(`Failed to upload ${targetName}:`, err.message);
     res.status(500).json({
       success: false,
@@ -154,6 +156,9 @@ function operator(req) {
 }
 
 function sendDeploymentError(res, err) {
+  if (err instanceof StoreUnavailableError) {
+    return res.status(503).json({ error: err.message, code: err.code, details: err.details });
+  }
   if (err instanceof DeploymentError) {
     return res.status(err.status).json({ success: false, error: err.message, code: err.code });
   }
@@ -192,10 +197,10 @@ router.get('/app-operation', (req, res) => {
 
 for (const action of ['update', 'rollback']) {
   router.post(`/${action}-app`, async (req, res) => {
-    if (!operator(req) || !sameOrigin(req)) {
-      return res.status(403).json({ success: false, error: 'Deployment permission and a same-origin request are required.', code: 'DEPLOYMENT_FORBIDDEN' });
-    }
     try {
+      if (!sameOrigin(req) || !operator(req)) {
+        return res.status(403).json({ success: false, error: 'Deployment permission and a same-origin request are required.', code: 'DEPLOYMENT_FORBIDDEN' });
+      }
       const result = await req.app.locals.deployment.start(action, req.body, req.session.user.username);
       res.status(result.state === 'succeeded' ? 200 : 202).json(result);
     } catch (err) {

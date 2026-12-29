@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { StoreUnavailableError } from '../services/json-repository.js';
 import { trackWork } from '../services/deployment/drain.js';
 import { Router } from 'express';
 import { existsSync } from 'fs';
@@ -7,7 +9,7 @@ import { requireAuth } from './auth.js';
 import { downloadFile, zipDirectory, TMP_DIR } from '../services/downloader.js';
 import { uploadToGDrive, uploadFolderToGDrive, getTodayFolderName } from '../services/gdrive.js';
 import { loadSettings } from '../services/settings.js';
-import { saveTransfer, deleteTransfer, updateTransferStatus, getTransfers } from '../services/store.js';
+import { beginTransfer, deleteTransfer, updateTransferStatus, getTransfers } from '../services/store.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -101,7 +103,9 @@ router.post('/', trackWork(async (req, res) => {
   }
 
   const sessionId = req.session.id;
-  const transferId = `tr_${Date.now()}`;
+  const transferId = `tr_${Date.now()}_${randomUUID()}`;
+  const settings = loadSettings();
+  beginTransfer(transferId, { url, type: 'download', status: 'initializing', torrentMode: torrentMode || null });
 
   // Initialize cancellation controller
   const abortController = new AbortController();
@@ -117,16 +121,6 @@ router.post('/', trackWork(async (req, res) => {
     }
   }
 
-  // Clean up any old paused transfers for the same URL (prevents ghost duplicates on resume)
-  const existingTransfers = getTransfers();
-  for (const [id, t] of Object.entries(existingTransfers)) {
-    if (t.url === url && (t.status === 'paused_user' || t.status === 'paused_quota')) {
-      deleteTransfer(id);
-    }
-  }
-
-  saveTransfer(transferId, { url, type: 'download', status: 'initializing', torrentMode: torrentMode || null });
-
   let localPath = null;
   let downloadDir = null;
   let parentDir = null;
@@ -137,7 +131,6 @@ router.post('/', trackWork(async (req, res) => {
     updateTransferStatus(transferId, 'downloading');
 
     // Resolve and filter cookies path from settings
-    const settings = loadSettings();
     let cookiesPath = settings.cookiesPath && existsSync(settings.cookiesPath)
       ? settings.cookiesPath
       : null;
@@ -306,6 +299,10 @@ router.post('/', trackWork(async (req, res) => {
     return res.json(result);
 
   } catch (err) {
+    if (err instanceof StoreUnavailableError) {
+      sendSSE('error', { message: err.message, code: err.code });
+      throw err;
+    }
     console.error('Transfer failed/cancelled:', err.message);
     
     if (err.message === 'GOOGLE_DRIVE_QUOTA_EXCEEDED') {
@@ -331,6 +328,10 @@ router.post('/', trackWork(async (req, res) => {
       return res.status(500).json({ error: err.message });
     }
     return res.end();
+  } finally {
+    if (req.app.locals.activeTransfers[sessionId] === abortController) {
+      delete req.app.locals.activeTransfers[sessionId];
+    }
   }
 }));
 

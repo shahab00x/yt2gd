@@ -7,7 +7,7 @@ import { fileURLToPath } from 'url';
 import { readFile } from 'fs/promises';
 import { DATA_DIR } from '../services/runtime-paths.js';
 import { trackWork } from '../services/deployment/drain.js';
-import { loadSettings, updateGdriveSettings, updateCookiesPath, updateBatchSize } from '../services/settings.js';
+import { loadSettings, updateGdriveSettings, updateCookiesPath } from '../services/settings.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -26,26 +26,30 @@ const router = Router();
  * Body: { username, password }
  * Validates against admin-defined users in settings.json
  */
-router.post('/login', async (req, res) => {
-  const { username, password } = req.body;
-  if (!username || !password) {
-    return res.status(400).json({ error: 'Username and password are required.' });
+router.post('/login', async (req, res, next) => {
+  try {
+    const { username, password } = req.body;
+    if (!username || !password) {
+      return res.status(400).json({ error: 'Username and password are required.' });
+    }
+
+    const settings = loadSettings();
+    const user = (settings.users || []).find(u => u.username === username);
+
+    if (!user) {
+      return res.status(401).json({ error: 'Invalid credentials.' });
+    }
+
+    const match = await bcrypt.compare(password, user.passwordHash);
+    if (!match) {
+      return res.status(401).json({ error: 'Invalid credentials.' });
+    }
+
+    req.session.user = { username: user.username };
+    res.json({ success: true, username: user.username });
+  } catch (err) {
+    next(err);
   }
-
-  const settings = loadSettings();
-  const user = (settings.users || []).find(u => u.username === username);
-
-  if (!user) {
-    return res.status(401).json({ error: 'Invalid credentials.' });
-  }
-
-  const match = await bcrypt.compare(password, user.passwordHash);
-  if (!match) {
-    return res.status(401).json({ error: 'Invalid credentials.' });
-  }
-
-  req.session.user = { username: user.username };
-  res.json({ success: true, username: user.username });
 });
 
 /**
@@ -96,11 +100,7 @@ router.post('/settings', requireAuth, (req, res) => {
     clientSecret: clientSecret && clientSecret !== '••••••••' ? clientSecret : current.clientSecret,
     redirectUri: redirectUri || current.redirectUri,
     refreshToken: refreshToken || current.refreshToken
-  });
-
-  if (req.body.torrentBatchSizeGB !== undefined) {
-    updateBatchSize(req.body.torrentBatchSizeGB);
-  }
+  }, req.body.torrentBatchSizeGB);
 
   res.json({ success: true });
 });
@@ -110,6 +110,7 @@ router.post('/settings', requireAuth, (req, res) => {
  * Accepts a cookies.txt file upload and stores it in the project root.
  */
 router.post('/cookies', requireAuth, trackWork(async (req, res) => {
+  loadSettings();
   mkdirSync(DATA_DIR, { recursive: true });
   await new Promise((resolve, reject) => {
     uploadCookies.single('cookies')(req, res, err => err ? reject(err) : resolve());

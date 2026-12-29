@@ -10,6 +10,7 @@ import bastyonRoutes from './routes/bastyon.js';
 import bastyonWatchersRoutes from './routes/bastyon-watchers.js';
 import gdriveWatchersRoutes from './routes/gdrive-watchers.js';
 import { CODE_ROOT } from './services/runtime-paths.js';
+import { StoreUnavailableError } from './services/json-repository.js';
 import { busyResponse, work } from './services/deployment/drain.js';
 
 export function createApp({ deployment, updateBinary, serveClient = true, log = console } = {}) {
@@ -63,6 +64,10 @@ export function createApp({ deployment, updateBinary, serveClient = true, log = 
 
   // Global error handler
   app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    if (err instanceof StoreUnavailableError) {
+      return res.status(503).json({ error: err.message, code: err.code, details: err.details });
+    }
     log.error('[SERVER ERROR]', {
       message: err.message,
       stack: err.stack,

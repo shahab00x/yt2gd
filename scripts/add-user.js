@@ -5,11 +5,8 @@
  * This is the ONLY way to add users. There is no self-registration.
  */
 import bcrypt from 'bcryptjs';
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
-import { join } from 'path';
-import { DATA_DIR, LEGACY_SETTINGS_PATH } from '../server/services/runtime-paths.js';
-
-const SETTINGS_PATH = join(DATA_DIR, 'settings.json');
+import { DATA_DIR } from '../server/services/runtime-paths.js';
+import { updateSettings } from '../server/services/settings.js';
 
 const [,, username, password] = process.argv;
 
@@ -18,24 +15,21 @@ if (!username || !password) {
   process.exit(1);
 }
 
-let settings = { users: [], googleDrive: { clientId: '', clientSecret: '', redirectUri: '', refreshToken: '' } };
-const currentPath = existsSync(SETTINGS_PATH) ? SETTINGS_PATH : LEGACY_SETTINGS_PATH;
-if (existsSync(currentPath)) {
-  settings = JSON.parse(readFileSync(currentPath, 'utf-8'));
+try {
+  const passwordHash = await bcrypt.hash(password, 12);
+  const added = updateSettings(settings => {
+    settings.users ??= [];
+    if (settings.users.some(user => user.username === username)) return false;
+    settings.users.push({ username, passwordHash });
+    return true;
+  });
+  if (added) {
+    console.log(`User "${username}" added to settings in ${DATA_DIR}.`);
+  } else {
+    console.error(`User "${username}" already exists.`);
+    process.exitCode = 1;
+  }
+} catch (err) {
+  console.error(err.message);
+  process.exitCode = 1;
 }
-
-if (!settings.users) settings.users = [];
-
-if (settings.users.find(u => u.username === username)) {
-  console.error(`❌ User "${username}" already exists.`);
-  process.exit(1);
-}
-
-const SALT_ROUNDS = 12;
-const passwordHash = await bcrypt.hash(password, SALT_ROUNDS);
-
-settings.users.push({ username, passwordHash });
-mkdirSync(DATA_DIR, { recursive: true });
-writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2), { mode: 0o600 });
-
-console.log(`✅ User "${username}" added successfully.`);

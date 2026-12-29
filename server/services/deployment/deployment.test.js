@@ -154,7 +154,7 @@ test('authentication and same-origin guard reject mutations before the service r
   });
   mkdirSync(join(root, 'data'));
   const settings = join(root, 'data/settings.json');
-  writeFileSync(settings, JSON.stringify({ users: [{ username: 'operator' }, { username: 'viewer' }] }));
+  writeFileSync(settings, JSON.stringify({ users: [{ username: 'operator', passwordHash: 'fixture' }, { username: 'viewer', passwordHash: 'fixture' }] }));
   const { default: system } = await import('../../routes/system.js');
   const calls = [];
   const deployment = {
@@ -193,7 +193,7 @@ test('authentication and same-origin guard reject mutations before the service r
   assert.equal((await request('GET', '/app-operation')).status, 401);
   const progress = await request('GET', '/app-operation', { username: 'operator' });
   assert.equal(progress.data.operation.state, 'building');
-  writeFileSync(settings, JSON.stringify({ users: [{ username: 'viewer' }] }));
+  writeFileSync(settings, JSON.stringify({ users: [{ username: 'viewer', passwordHash: 'fixture' }] }));
   assert.equal((await post({ username: 'operator', 'X-YT2GD-Deploy': '1' })).status, 403);
   assert.equal(calls.length, 1);
 });

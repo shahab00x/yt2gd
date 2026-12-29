@@ -1,3 +1,4 @@
+import { StoreUnavailableError } from '../services/json-repository.js';
 import { trackWork } from '../services/deployment/drain.js';
 /**
  * Bastyon Auto-Upload watcher routes — CRUD for channel/playlist watchers
@@ -14,6 +15,9 @@ const router = Router();
 router.use(requireAuth);
 
 function toError(res, err, fallback = 500) {
+  if (err instanceof StoreUnavailableError) {
+    return res.status(503).json({ error: err.message, code: err.code, details: err.details });
+  }
   const status = err?.statusCode || err?.status || fallback;
   return res.status(status).json({ error: err?.message || 'Internal Server Error' });
 }

@@ -140,6 +140,7 @@ export async function runWatcherCheck(watcherId, {
   }
   if (!watcher.enabled && reason === 'schedule') return { skipped: true, reason: 'disabled' };
 
+  loadSettings();
   activeRuns.add(watcherId);
   const abortController = new AbortController();
   const deps = { getDrive, ensureFolder, listFolderFiles, uploadFile, downloadVideo, fetchDate };

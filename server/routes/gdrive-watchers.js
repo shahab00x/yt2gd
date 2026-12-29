@@ -1,3 +1,4 @@
+import { StoreUnavailableError } from '../services/json-repository.js';
 import { trackWork } from '../services/deployment/drain.js';
 /**
  * Google Drive Auto watcher routes — CRUD for channel/playlist watchers that
@@ -18,6 +19,9 @@ const router = Router();
 router.use(requireAuth);
 
 function toError(res, err, fallback = 500) {
+  if (err instanceof StoreUnavailableError) {
+    return res.status(503).json({ error: err.message, code: err.code, details: err.details });
+  }
   const raw = err?.statusCode ?? err?.response?.status ?? err?.code ?? err?.status;
   const numeric = Number(raw);
   const status = Number.isInteger(numeric) && numeric >= 400 && numeric <= 599 ? numeric : fallback;
@@ -98,6 +102,7 @@ router.put('/:id', trackWork(async (req, res) => {
           await renameDriveFolder(drive, existing.driveFolderId, clean.folderName);
           renamed = true;
         } catch (err) {
+          if (err instanceof StoreUnavailableError) throw err;
           if (isNotFoundError(err)) {
             // The folder was deleted manually. Forget the stale id; the next
             // check recreates it under the new name.

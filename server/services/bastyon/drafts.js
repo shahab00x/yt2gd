@@ -6,47 +6,31 @@ import { DATA_DIR } from '../runtime-paths.js';
  */
 
 import {
-  readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, readdirSync,
+  existsSync, rmSync, readdirSync,
   statSync,
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
-const DRAFTS_PATH = join(DATA_DIR, 'bastyon-drafts.json');
+import { createJsonRepository, isRecord, uniqueRecords } from '../json-repository.js';
+
+const repository = createJsonRepository({
+  path: join(DATA_DIR, 'bastyon-drafts.json'),
+  defaults: () => ({ drafts: [] }),
+  validate: value => isRecord(value) && uniqueRecords(value.drafts),
+});
 export const STAGING_DIR = join(DATA_DIR, 'bastyon-staging');
-
-function ensureDirs() {
-  if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
-  if (!existsSync(STAGING_DIR)) mkdirSync(STAGING_DIR, { recursive: true });
-}
-
-function loadDrafts() {
-  ensureDirs();
-  if (!existsSync(DRAFTS_PATH)) return { drafts: [] };
-  try {
-    return JSON.parse(readFileSync(DRAFTS_PATH, 'utf-8'));
-  } catch (e) {
-    console.error('Failed to parse bastyon-drafts.json', e.message);
-    return { drafts: [] };
-  }
-}
-
-function saveDrafts(data) {
-  ensureDirs();
-  writeFileSync(DRAFTS_PATH, JSON.stringify(data, null, 2), 'utf-8');
-}
+export const prepareDrafts = repository.prepare;
 
 export function listDrafts() {
-  return loadDrafts().drafts;
+  return repository.read().drafts;
 }
 
 export function getDraft(id) {
-  return loadDrafts().drafts.find((d) => d.id === id) || null;
+  return repository.read().drafts.find((d) => d.id === id) || null;
 }
 
 export function createDraft(data) {
-  const drafts = loadDrafts();
   const now = Date.now();
   const draft = {
     id: `draft_${now}_${randomUUID().slice(0, 8)}`,
@@ -68,26 +52,25 @@ export function createDraft(data) {
     createdAt: now,
     updatedAt: now,
   };
-  drafts.drafts.unshift(draft);
-  saveDrafts(drafts);
+  repository.mutate(store => { store.drafts.unshift(draft); });
   return draft;
 }
 
 export function updateDraft(id, patch) {
-  const drafts = loadDrafts();
-  const draft = drafts.drafts.find((d) => d.id === id);
-  if (!draft) return null;
-  Object.assign(draft, patch, { updatedAt: Date.now() });
-  saveDrafts(drafts);
-  return draft;
+  return repository.mutate(store => {
+    const draft = store.drafts.find(record => record.id === id);
+    if (!draft) return false;
+    return Object.assign(draft, patch, { updatedAt: Date.now() });
+  }) || null;
 }
 
 export function deleteDraft(id) {
-  const drafts = loadDrafts();
-  const draft = drafts.drafts.find((d) => d.id === id);
+  const draft = repository.mutate(store => {
+    const index = store.drafts.findIndex(record => record.id === id);
+    if (index === -1) return false;
+    return store.drafts.splice(index, 1)[0];
+  });
   if (!draft) return false;
-  drafts.drafts = drafts.drafts.filter((d) => d.id !== id);
-  saveDrafts(drafts);
   // Remove staging files + the draft's staging folder
   try {
     if (existsSync(draft.filePath)) rmSync(draft.filePath, { force: true });
@@ -121,7 +104,6 @@ function dirSize(p) {
 
 /** Storage indicator payload: staging dir contents + size. */
 export function stagingInfo() {
-  ensureDirs();
   let files = [];
   try {
     files = readdirSync(STAGING_DIR, { withFileTypes: true }).map((entry) => {
@@ -141,20 +123,12 @@ export function stagingInfo() {
  * files are required to publish). Returns the number of removed drafts.
  */
 export function clearStaging() {
-  ensureDirs();
-  const drafts = loadDrafts();
-  const kept = [];
-  let removed = 0;
-  for (const d of drafts.drafts) {
-    if (d.status === 'published') {
-      kept.push(d);
-    } else {
-      removed += 1;
-    }
-  }
-  drafts.drafts = kept;
-  saveDrafts(drafts);
-
+  const removed = repository.mutate(store => {
+    const before = store.drafts.length;
+    store.drafts = store.drafts.filter(draft => draft.status === 'published');
+    return before - store.drafts.length;
+  });
+  if (!existsSync(STAGING_DIR)) return removed;
   try {
     for (const entry of readdirSync(STAGING_DIR)) {
       rmSync(join(STAGING_DIR, entry), { recursive: true, force: true });

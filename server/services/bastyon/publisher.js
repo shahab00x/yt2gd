@@ -11,6 +11,7 @@
  * `{ draftId, phase, ... }` shapes the SSE stream uses; pass null to silence.
  */
 
+import { StoreUnavailableError } from '../json-repository.js';
 import { existsSync, writeFileSync } from 'node:fs';
 import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -65,8 +66,10 @@ export async function publishDraftById(draftId, { abortSignal = null, onEvent = 
     throw badRequest('Select a Bastyon account for this draft first.');
   }
 
-  publishingNow.add(draftId);
+  const accountRecord = accounts.getAccountById(draft.accountId);
+  if (!accountRecord) throw badRequest('Account no longer exists. Re-assign this draft to another account.');
   drafts.updateDraft(draft.id, { status: 'publishing', error: '' });
+  publishingNow.add(draftId);
   const stagingDir = drafts.draftStagingDir(draft.id);
 
   const cleanupTemp = async (paths) => {
@@ -84,8 +87,6 @@ export async function publishDraftById(draftId, { abortSignal = null, onEvent = 
 
   try {
     // 1. Resolve account + decrypt WIF (requires unlocked vault)
-    const accountRecord = accounts.getAccountById(draft.accountId);
-    if (!accountRecord) throw badRequest('Account no longer exists. Re-assign this draft to another account.');
     let wif;
     try {
       wif = accounts.decryptAccountWif(accountRecord);
@@ -146,6 +147,9 @@ export async function publishDraftById(draftId, { abortSignal = null, onEvent = 
 
     if (abortSignal?.aborted) throw new Error('Publish was cancelled.');
 
+    drafts.getDraft(draftId);
+    accounts.loadStore();
+
     // 5. Upload video to PeerTube (attach thumbnail + title)
     emit('status', { draftId: draft.id, phase: 'upload', message: 'Authenticating with PeerTube…' });
     const peertubeUrl = await uploadVideo(uploadPath, account, null, (p) => {
@@ -174,18 +178,22 @@ export async function publishDraftById(draftId, { abortSignal = null, onEvent = 
     });
     const signedTx = buildAndSignPostTransaction({ account, utxos, payload, txType: 'video' });
 
+    drafts.getDraft(draftId);
+    accounts.loadStore();
+
     // 7. Broadcast
     emit('status', { draftId: draft.id, phase: 'broadcast', message: 'Broadcasting to the blockchain…' });
     const txid = await rpc.broadcast(signedTx);
 
     // 8. Success — clean up local files, mark published
-    await cleanupTemp([trimmedPath, transcodedPath, thumbPath, draft.filePath]);
     drafts.updateDraft(draft.id, { status: 'published', txid, error: '', fileSize: 0 });
+    await cleanupTemp([trimmedPath, transcodedPath, thumbPath, draft.filePath]);
 
     emit('done', { draftId: draft.id, success: true, txid });
     return { txid };
   } catch (err) {
     console.error('[Bastyon] Publish failed:', err.message);
+    if (err instanceof StoreUnavailableError) throw err;
     // Keep the original downloaded file for retry; discard intermediate artifacts.
     await cleanupTemp([trimmedPath, transcodedPath, thumbPath]);
     if (err instanceof vault.VaultLockedError) {

@@ -1,7 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { compatible, fullHash } from './journal.js';
-import { CODE_ROOT, DATA_DIR, DRIVE_DATA_DIR, LEGACY_SETTINGS_PATH } from '../runtime-paths.js';
+import { CODE_ROOT, DATA_DIR, DRIVE_DATA_DIR } from '../runtime-paths.js';
+import { loadSettings } from '../settings.js';
+import { getTransfers } from '../store.js';
+import { loadStore } from '../bastyon/accounts.js';
+import { listDrafts } from '../bastyon/drafts.js';
 
 function readStore(path, check) {
   let content;
@@ -24,11 +28,10 @@ export function validateStartup() {
   if (!paths.some(([, path]) => path.endsWith('.js'))) throw new Error('Browser assets are missing.');
   for (const [, path] of paths) readFileSync(join(dist, path));
 
-  readStore(LEGACY_SETTINGS_PATH, v => v.users === undefined || Array.isArray(v.users));
-  readStore(join(DATA_DIR, 'settings.json'), v => v.users === undefined || Array.isArray(v.users));
-  readStore(join(DATA_DIR, 'transfers.json'), () => true);
-  readStore(join(DATA_DIR, 'bastyon-accounts.json'), v => Array.isArray(v.accounts));
-  readStore(join(DATA_DIR, 'bastyon-drafts.json'), v => Array.isArray(v.drafts));
+  loadSettings();
+  getTransfers();
+  loadStore();
+  listDrafts();
   readStore(join(DATA_DIR, 'bastyon-watchers.json'), v => Array.isArray(v.watchers));
   readStore(join(DRIVE_DATA_DIR, 'gdrive-watchers.json'), v => Array.isArray(v.watchers));
 

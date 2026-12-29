@@ -1,3 +1,4 @@
+import { StoreUnavailableError } from '../services/json-repository.js';
 import { trackWork } from '../services/deployment/drain.js';
 /**
  * Bastyon Uploader routes — accounts (encrypted WIF vault), drafts,
@@ -80,7 +81,7 @@ router.post('/vault/lock', (req, res) => {
  * POST /api/bastyon/vault/passphrase  { passphrase }
  * Set on first use, or rotate (re-encrypt all accounts) while unlocked.
  */
-router.post('/vault/passphrase', (req, res) => {
+router.post('/vault/passphrase', (req, res, next) => {
   const { passphrase } = req.body || {};
   if (!passphrase || String(passphrase).length < 4) {
     return res.status(400).json({ error: 'Passphrase must be at least 4 characters.' });
@@ -103,6 +104,7 @@ router.post('/vault/passphrase', (req, res) => {
     res.json({ success: true, unlocked: true });
   } catch (e) {
     vault.lock();
+    if (e instanceof StoreUnavailableError) return next(e);
     res.status(400).json({ error: `Could not set passphrase: ${e.message}` });
   }
 });
@@ -121,12 +123,13 @@ router.get('/accounts', (req, res) => {
 /**
  * POST /api/bastyon/accounts  { name, wif }  (vault must be unlocked)
  */
-router.post('/accounts', (req, res) => {
+router.post('/accounts', (req, res, next) => {
   const { name, wif } = req.body || {};
   try {
     const created = accounts.createAccount({ name, wif });
     res.json({ success: true, account: created });
   } catch (e) {
+    if (e instanceof StoreUnavailableError) return next(e);
     res.status(400).json({ error: e.message });
   }
 });
@@ -168,11 +171,7 @@ router.post('/download', trackWork(async (req, res) => {
     return res.status(400).json({ error: 'A valid URL is required.' });
   }
 
-  const sessionId = req.session.id;
-  const abortController = new AbortController();
-  req.app.locals.bastyonActive[sessionId] = abortController;
-  const signal = abortController.signal;
-
+  const settings = loadSettings();
   // Create the draft up-front so it appears in the UI while downloading
   let draft = drafts.createDraft({
     sourceUrl: url,
@@ -181,13 +180,17 @@ router.post('/download', trackWork(async (req, res) => {
     status: 'downloading',
   });
 
+  const sessionId = req.session.id;
+  const abortController = new AbortController();
+  req.app.locals.bastyonActive[sessionId] = abortController;
+  const signal = abortController.signal;
+
   const stagingDir = drafts.draftStagingDir(draft.id);
 
   try {
     sendBastyonSSE(req, 'status', { draftId: draft.id, phase: 'download', message: 'Starting download…' });
 
     // Reuse the SAME cookie file uploaded in Settings (filtered like the Dashboard does)
-    const settings = loadSettings();
     let cookiesPath = settings.cookiesPath && existsSync(settings.cookiesPath) ? settings.cookiesPath : null;
     if (cookiesPath) cookiesPath = filterCookies(cookiesPath);
 
@@ -223,8 +226,9 @@ router.post('/download', trackWork(async (req, res) => {
     return res.json({ success: true, draft });
   } catch (err) {
     console.error('[Bastyon] Download failed:', err.message);
-    draft = drafts.updateDraft(draft.id, { status: 'failed', error: err.message });
     delete req.app.locals.bastyonActive[sessionId];
+    if (err instanceof StoreUnavailableError) throw err;
+    draft = drafts.updateDraft(draft.id, { status: 'failed', error: err.message });
     sendBastyonSSE(req, 'error', { draftId: draft.id, message: err.message });
     return res.status(500).json({ error: err.message });
   }
@@ -310,6 +314,7 @@ router.post('/drafts/:id/publish', trackWork(async (req, res) => {
     return res.json({ success: true, txid });
   } catch (err) {
     delete req.app.locals.bastyonActive[sessionId];
+    if (err instanceof StoreUnavailableError) throw err;
     if (err instanceof vault.VaultLockedError) {
       return res.status(400).json({ error: err.message });
     }

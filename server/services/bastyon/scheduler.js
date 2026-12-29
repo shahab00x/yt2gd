@@ -157,6 +157,9 @@ export async function runWatcherCheck(watcherId, {
   }
   if (!watcher.enabled && reason === 'schedule') return { skipped: true, reason: 'disabled' };
 
+  loadSettings();
+  accounts.loadStore();
+  drafts.listDrafts();
   activeRuns.add(watcherId);
   const abortController = new AbortController();
   try {

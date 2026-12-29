@@ -1,19 +1,6 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'fs';
-import { join } from 'path';
+import { join } from 'node:path';
 import { DATA_DIR, LEGACY_SETTINGS_PATH } from './runtime-paths.js';
-
-const SETTINGS_PATH = join(DATA_DIR, 'settings.json');
-
-export function migrateLegacySettings() {
-  if (existsSync(LEGACY_SETTINGS_PATH) && !existsSync(SETTINGS_PATH)) {
-    try {
-      mkdirSync(DATA_DIR, { recursive: true });
-      renameSync(LEGACY_SETTINGS_PATH, SETTINGS_PATH);
-    } catch (err) {
-      console.warn('Could not migrate settings.json:', err.message);
-    }
-  }
-}
+import { createJsonRepository, isRecord, uniqueRecords } from './json-repository.js';
 
 const DEFAULT_SETTINGS = {
   users: [],
@@ -21,59 +8,47 @@ const DEFAULT_SETTINGS = {
     clientId: '',
     clientSecret: '',
     redirectUri: '',
-    refreshToken: ''
+    refreshToken: '',
   },
-  torrentBatchSizeGB: 12
+  torrentBatchSizeGB: 12,
 };
 
-/**
- * Load settings from disk. Returns defaults if file doesn't exist.
- */
+const settings = createJsonRepository({
+  path: join(DATA_DIR, 'settings.json'),
+  defaults: () => structuredClone(DEFAULT_SETTINGS),
+  validate: value => isRecord(value) &&
+    (value.users === undefined || (
+      uniqueRecords(value.users, 'username', name => typeof name === 'string' && name.length > 0) &&
+      value.users.every(user => typeof user.passwordHash === 'string')
+    )) &&
+    (value.googleDrive === undefined || isRecord(value.googleDrive)),
+});
+
+export function migrateLegacySettings() {
+  if (settings.readExisting() === undefined) {
+    const legacy = settings.readLegacy(LEGACY_SETTINGS_PATH);
+    if (legacy !== undefined) settings.migrate(legacy);
+  }
+  settings.prepare();
+}
+
 export function loadSettings() {
-  const path = existsSync(SETTINGS_PATH) ? SETTINGS_PATH : LEGACY_SETTINGS_PATH;
-  if (!existsSync(path)) {
-    return DEFAULT_SETTINGS;
-  }
-  try {
-    const raw = readFileSync(path, 'utf-8');
-    const parsed = JSON.parse(raw);
-    return { ...DEFAULT_SETTINGS, ...parsed };
-  } catch (e) {
-    console.error('Failed to parse settings.json, using defaults.', e.message);
-    return DEFAULT_SETTINGS;
-  }
+  const saved = settings.readExisting() ?? settings.readLegacy(LEGACY_SETTINGS_PATH);
+  return { ...structuredClone(DEFAULT_SETTINGS), ...saved };
 }
 
-/**
- * Save settings to disk.
- */
-export function saveSettings(data) {
-  mkdirSync(DATA_DIR, { recursive: true });
-  writeFileSync(SETTINGS_PATH, JSON.stringify(data, null, 2), 'utf-8');
+export function updateSettings(change) {
+  if (settings.readExisting() === undefined) migrateLegacySettings();
+  return settings.mutate(change);
 }
 
-/**
- * Update only the Google Drive credentials portion of settings.
- */
-export function updateGdriveSettings(gdriveConfig) {
-  const settings = loadSettings();
-  settings.googleDrive = { ...settings.googleDrive, ...gdriveConfig };
-  saveSettings(settings);
+export function updateGdriveSettings(gdriveConfig, batchSizeGB) {
+  updateSettings(saved => {
+    saved.googleDrive = { ...saved.googleDrive, ...gdriveConfig };
+    if (batchSizeGB !== undefined) saved.torrentBatchSizeGB = parseFloat(batchSizeGB) || 12;
+  });
 }
 
-/**
- * Update the path to the saved cookies.txt file.
- */
 export function updateCookiesPath(cookiesPath) {
-  const settings = loadSettings();
-  settings.cookiesPath = cookiesPath;
-  saveSettings(settings);
-}
-/**
- * Update the torrent batch size limit.
- */
-export function updateBatchSize(sizeGB) {
-  const settings = loadSettings();
-  settings.torrentBatchSizeGB = parseFloat(sizeGB) || 12;
-  saveSettings(settings);
+  updateSettings(saved => { saved.cookiesPath = cookiesPath; });
 }

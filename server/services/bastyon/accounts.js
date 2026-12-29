@@ -7,38 +7,27 @@ import { DATA_DIR } from '../runtime-paths.js';
  * the master passphrase is held only in server memory.
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { Account, InvalidKeyError, hexToWif } from './crypto.js';
 import * as vault from './vault.js';
+import { createJsonRepository, isRecord, uniqueRecords } from '../json-repository.js';
 
-const ACCOUNTS_PATH = join(DATA_DIR, 'bastyon-accounts.json');
+const repository = createJsonRepository({
+  path: join(DATA_DIR, 'bastyon-accounts.json'),
+  defaults: () => ({ salt: '', accounts: [] }),
+  validate: value => isRecord(value) && typeof value.salt === 'string' &&
+    uniqueRecords(value.accounts) && value.accounts.every(account =>
+      typeof account.name === 'string' && isRecord(account.encryptedWif) &&
+      ['iv', 'tag', 'ciphertext'].every(field => typeof account.encryptedWif[field] === 'string'),
+    ),
+});
 
 export class AccountStoreError extends Error {}
-export class DuplicateAccountError extends AccountStoreError {}
+export class DuplicateAccountError extends Error {}
 
-function ensureDataDir() {
-  if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
-}
-
-/** Load the raw store: { salt, accounts: [...] }. */
-export function loadStore() {
-  ensureDataDir();
-  if (!existsSync(ACCOUNTS_PATH)) return { salt: '', accounts: [] };
-  try {
-    return JSON.parse(readFileSync(ACCOUNTS_PATH, 'utf-8'));
-  } catch (e) {
-    console.error('Failed to parse bastyon-accounts.json', e.message);
-    return { salt: '', accounts: [] };
-  }
-}
-
-function saveStore(store) {
-  ensureDataDir();
-  writeFileSync(ACCOUNTS_PATH, JSON.stringify(store, null, 2), 'utf-8');
-}
+export const loadStore = repository.read;
+export const prepareAccounts = repository.prepare;
 
 /** Public listing — id, name, timestamps only; never the WIF (or ciphertext). */
 export function listAccounts() {
@@ -83,44 +72,36 @@ export function createAccount({ name, wif }) {
   if (!cleanName) throw new AccountStoreError('Account name is required.');
   if (!wif) throw new AccountStoreError('Private key is required (WIF or 64-char hex).');
 
-  const store = loadStore();
-  if (store.accounts.some((a) => a.name.toLowerCase() === cleanName.toLowerCase())) {
-    throw new DuplicateAccountError(`An account named "${cleanName}" already exists.`);
-  }
-
-  const wifKey = normalizePrivateKey(wif);
-  // Validates checksum/prefix/length; throws InvalidKeyError
-  const account = Account.fromWif(wifKey);
-  const encryptedWif = vault.encryptWif(wifKey); // throws VaultLockedError when locked
-
-  const record = {
-    id: `acc_${Date.now()}_${randomUUID().slice(0, 8)}`,
-    name: cleanName,
-    encryptedWif,
-    address: account.address,
-    network: account.network.name,
-    createdAt: Date.now(),
-  };
-  store.accounts.push(record);
-  saveStore(store);
-  return { id: record.id, name: record.name, createdAt: record.createdAt };
+  return repository.mutate(store => {
+    if (store.accounts.some(account => account.name.toLowerCase() === cleanName.toLowerCase())) {
+      throw new DuplicateAccountError(`An account named "${cleanName}" already exists.`);
+    }
+    const wifKey = normalizePrivateKey(wif);
+    const account = Account.fromWif(wifKey);
+    const record = {
+      id: `acc_${Date.now()}_${randomUUID().slice(0, 8)}`,
+      name: cleanName,
+      encryptedWif: vault.encryptWif(wifKey),
+      address: account.address,
+      network: account.network.name,
+      createdAt: Date.now(),
+    };
+    store.accounts.push(record);
+    return { id: record.id, name: record.name, createdAt: record.createdAt };
+  });
 }
 
 /** Remove an account by id (no decryption needed). Returns true if removed. */
 export function deleteAccount(id) {
-  const store = loadStore();
-  const before = store.accounts.length;
-  store.accounts = store.accounts.filter((a) => a.id !== id);
-  if (store.accounts.length !== before) {
-    saveStore(store);
+  return repository.mutate(store => {
+    const index = store.accounts.findIndex(account => account.id === id);
+    if (index === -1) return false;
+    store.accounts.splice(index, 1);
     return true;
-  }
-  return false;
+  });
 }
 
-/** Persist the raw store (used by passphrase rotation re-encryption). */
-export function saveStoreExposed(store) {
-  saveStore(store);
-}
+/** Persist the raw store (used by synchronous passphrase rotation). */
+export const saveStoreExposed = repository.replace;
 
 export { InvalidKeyError };

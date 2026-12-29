@@ -1,55 +1,48 @@
+import { join } from 'node:path';
 import { DATA_DIR } from './runtime-paths.js';
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
-import { join } from 'path';
+import { createJsonRepository, isId, isRecord } from './json-repository.js';
 
-const STORE_PATH = join(DATA_DIR, 'transfers.json');
+const store = createJsonRepository({
+  path: join(DATA_DIR, 'transfers.json'),
+  defaults: () => ({}),
+  validate: value => isRecord(value) && Object.entries(value).every(([id, record]) =>
+    isId(id) && isRecord(record) && (record.id === undefined || record.id === id),
+  ),
+});
 
-function ensureDataDir() {
-  if (!existsSync(DATA_DIR)) {
-    mkdirSync(DATA_DIR, { recursive: true });
-  }
+export const prepareTransfers = store.prepare;
+export const getTransfers = store.read;
+
+function putTransfer(transfers, id, data) {
+  const existing = Object.hasOwn(transfers, id) ? transfers[id] : undefined;
+  Object.defineProperty(transfers, id, {
+    value: { ...existing, ...data, id, updatedAt: Date.now() },
+    writable: true, configurable: true, enumerable: true,
+  });
 }
 
-/**
- * Load all transfers from the persistent store.
- */
-export function getTransfers() {
-  if (!existsSync(STORE_PATH)) return {};
-  try {
-    const raw = readFileSync(STORE_PATH, 'utf-8');
-    return JSON.parse(raw);
-  } catch (e) {
-    console.error('Failed to parse transfers.json', e.message);
-    return {};
-  }
+export function beginTransfer(id, data) {
+  store.mutate(transfers => {
+    for (const [oldId, transfer] of Object.entries(transfers)) {
+      if (transfer.url === data.url && ['paused_user', 'paused_quota'].includes(transfer.status)) {
+        delete transfers[oldId];
+      }
+    }
+    putTransfer(transfers, id, data);
+  });
 }
 
-/**
- * Save a transfer to the store.
- * @param {string} id - Unique transfer ID (e.g. sessionId or torrentId)
- * @param {object} data - Transfer metadata and state
- */
 export function saveTransfer(id, data) {
-  ensureDataDir();
-  const transfers = getTransfers();
-  transfers[id] = { ...transfers[id], ...data, id, updatedAt: Date.now() };
-  writeFileSync(STORE_PATH, JSON.stringify(transfers, null, 2), 'utf-8');
+  store.mutate(transfers => { putTransfer(transfers, id, data); });
 }
 
-/**
- * Delete a transfer from the store.
- */
 export function deleteTransfer(id) {
-  const transfers = getTransfers();
-  if (transfers[id]) {
+  store.mutate(transfers => {
+    if (!Object.hasOwn(transfers, id)) return false;
     delete transfers[id];
-    writeFileSync(STORE_PATH, JSON.stringify(transfers, null, 2), 'utf-8');
-  }
+  });
 }
 
-/**
- * Update the status of a transfer.
- */
 export function updateTransferStatus(id, status, extra = {}) {
   saveTransfer(id, { status, ...extra });
 }
