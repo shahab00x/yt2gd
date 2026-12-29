@@ -63,7 +63,7 @@ export function getDriveClient() {
  * @param {string|null} parentId - Parent folder ID, or null for root.
  * @returns {Promise<string>} - The folder ID.
  */
-async function findOrCreateFolder(drive, name, parentId = null) {
+async function findOrCreateFolder(drive, name, parentId = null, beforeWrite = () => {}) {
   const safeName = escapeDriveQueryValue(name);
   const query = [
     `name = '${safeName}'`,
@@ -88,6 +88,7 @@ async function findOrCreateFolder(drive, name, parentId = null) {
     mimeType: 'application/vnd.google-apps.folder',
     parents: parentId ? [parentId] : []
   };
+  beforeWrite();
   const created = await drive.files.create({
     requestBody: folderMeta,
     fields: 'id'
@@ -148,6 +149,7 @@ async function withRetry(fn, maxRetries = 3, initialDelay = 1000) {
       return await fn(i); // Pass the attempt index if needed
     } catch (err) {
       lastError = err;
+      if (err.code === 'WATCHER_STALE') throw err;
       const isQuotaError = err.errors && err.errors.some(e => e.reason === 'storageQuotaExceeded' || e.message?.toLowerCase().includes('quota exceeded'));
       if (isQuotaError) throw err; // Don't retry quota errors
       
@@ -166,12 +168,12 @@ async function withRetry(fn, maxRetries = 3, initialDelay = 1000) {
  *   yt2gd/auto-uploaded/<folderName>
  * Returns { id, name, parentId, webViewLink }.
  */
-export async function ensureAutoUploadFolder(drive, folderName) {
+export async function ensureAutoUploadFolder(drive, folderName, { beforeWrite } = {}) {
   const safeName = sanitizeDriveFolderName(folderName);
   if (!safeName) throw new Error('Watcher name cannot be used as a Drive folder name.');
-  const rootFolderId = await findOrCreateFolder(drive, 'yt2gd', null);
-  const autoFolderId = await findOrCreateFolder(drive, 'auto-uploaded', rootFolderId);
-  const folderId = await findOrCreateFolder(drive, safeName, autoFolderId);
+  const rootFolderId = await findOrCreateFolder(drive, 'yt2gd', null, beforeWrite);
+  const autoFolderId = await findOrCreateFolder(drive, 'auto-uploaded', rootFolderId, beforeWrite);
+  const folderId = await findOrCreateFolder(drive, safeName, autoFolderId, beforeWrite);
   return {
     id: folderId,
     name: safeName,
@@ -227,6 +229,7 @@ export async function uploadFileToDriveFolder(
   remoteName,
   onProgress = null,
   abortSignal = null,
+  { beforeWrite = () => {} } = {},
 ) {
   const fileSize = statSync(filePath).size;
   const fileName = sanitizeDriveFileName(remoteName) || basename(filePath);
@@ -234,6 +237,7 @@ export async function uploadFileToDriveFolder(
 
   try {
     const res = await withRetry(async () => {
+      beforeWrite();
       if (abortSignal?.aborted) throw new Error('Upload was cancelled by user.');
 
       const prog = progressStream({ length: fileSize, time: 500 });
@@ -277,6 +281,7 @@ export async function uploadFileToDriveFolder(
     console.log(`✅ Auto-uploaded "${fileName}" → Drive ID: ${res.data.id}`);
     return res.data;
   } catch (err) {
+    if (err.code === 'WATCHER_STALE') throw err;
     const isQuotaError = err.errors && err.errors.some(
       (e) => e.reason === 'storageQuotaExceeded' || e.message?.toLowerCase().includes('quota exceeded'),
     );

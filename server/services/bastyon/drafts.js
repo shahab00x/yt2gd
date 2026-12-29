@@ -35,6 +35,7 @@ export function createDraft(data) {
   const draft = {
     id: `draft_${now}_${randomUUID().slice(0, 8)}`,
     status: data.status || 'draft',
+    ...(data.jobId ? { jobId: data.jobId, watcherId: data.watcherId } : {}),
     sourceUrl: data.sourceUrl || '',
     accountId: data.accountId || null,
     accountName: data.accountName || '',

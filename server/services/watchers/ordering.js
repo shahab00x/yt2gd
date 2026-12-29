@@ -1,7 +1,7 @@
 import { findWatcherJob, newWatcherJob } from './repository.js';
 
 const HOUR = 60 * 60 * 1000;
-const deliverable = new Set(['pending', 'ready', 'retry_wait']);
+const deliverable = new Set(['pending', 'ready', 'retry_wait', 'staged']);
 
 export function quotaWindowMs(watcher) {
   const hours = Number(watcher?.limitWindowHours ?? 24);

@@ -10,7 +10,7 @@ function sameCatalog(previous, next) {
 
 export function planDiscovery(watcher, input, { now = Date.now(), profileId = null, confirm } = {}) {
   const listing = normalizeListing(input);
-  const baseline = watcher.baselineStatus === 'awaiting' || (!watcher.baselineStatus && !watcher.seeded);
+  const baseline = watcher.baselineStatus === 'awaiting' || watcher.seeded === false || (!watcher.baselineStatus && !watcher.seeded);
   const known = new Set(watcher.seenVideoIds || []);
   const highWater = watcher.maxEntriesSeen || 0;
   const discovered = listing.entries.filter(entry => !known.has(entry.videoId));
@@ -21,7 +21,7 @@ export function planDiscovery(watcher, input, { now = Date.now(), profileId = nu
   const shrink = !baseline && highWater >= minShrinkHistory && size < highWater / 2;
 
   let reason;
-  if (watcher.baselineStatus === 'review') reason = 'unverified_legacy_history';
+  if (watcher.baselineStatus === 'review' && !watcher.pendingReview) reason = 'unverified_legacy_history';
   else if (baseline && !size) reason = 'empty_baseline';
   else if (catalogChanged) reason = 'changed_profile_catalog';
   else if (shrink) reason = 'listing_shrank';

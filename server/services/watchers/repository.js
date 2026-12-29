@@ -68,18 +68,20 @@ function saveSuccess(watcher, job, log) {
   }
 }
 
-export function recordWatcherSuccess(watcher, log) {
-  const previous = findWatcherJob(watcher, log.videoId);
-  if (previous?.phase === 'succeeded') return false;
-  const job = previous || newWatcherJob(watcher, log.videoId);
+export function completeWatcherJob(watcher, job, log) {
+  if (job.phase === 'succeeded') return false;
   Object.assign(job, {
     phase: 'succeeded', fileId: log.fileId || null, draftId: log.draftId || null,
-    txid: log.txid || null, updatedAt: log.at,
+    txid: log.txid || null, updatedAt: log.at, nextAttemptAt: null, quotaReserved: false, errorCode: null,
   });
   saveSuccess(watcher, job, log);
   watcher.uploadLog.push(log);
-  addSeenIds(watcher, [log.videoId]);
+  if (job.sourceRevision === watcher.sourceRevision) addSeenIds(watcher, [log.videoId]);
   return true;
+}
+
+export function recordWatcherSuccess(watcher, log) {
+  return completeWatcherJob(watcher, findWatcherJob(watcher, log.videoId) || newWatcherJob(watcher, log.videoId), log);
 }
 
 function validWatcher(watcher, version) {
@@ -197,7 +199,11 @@ export function createWatcherRepository({ path, playlistAddAt, legacyCap }) {
       return mutate(store => {
         const index = store.watchers.findIndex(watcher => watcher.id === id);
         if (index === -1) return false;
-        store.watchers.splice(index, 1);
+        const watcher = store.watchers[index];
+        if (watcher.deletedAt) return false;
+        watcher.deletedAt = Date.now();
+        watcher.enabled = false;
+        watcher.configVersion++;
         return true;
       });
     },

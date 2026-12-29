@@ -274,11 +274,12 @@ export function toSummary(w) {
 /** Full list (summaries) or raw records. */
 export function listWatchers({ summaries = true } = {}) {
   const { watchers } = repository.read();
-  return summaries ? watchers.map(toSummary) : watchers;
+  const current = watchers.filter(watcher => !watcher.deletedAt);
+  return summaries ? current.map(toSummary) : current;
 }
 
 export function getWatcher(id) {
-  return repository.read().watchers.find((w) => w.id === id) || null;
+  return repository.read().watchers.find((w) => w.id === id && !w.deletedAt) || null;
 }
 
 export function createWatcher(data) {

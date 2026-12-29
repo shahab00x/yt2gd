@@ -1,123 +1,16 @@
-import { work } from '../deployment/drain.js';
-/**
- * Google Drive Auto scheduler — periodically checks channel/playlist watchers
- * for new YouTube videos and uploads them to their dedicated Drive folder.
- *
- * Guarantees:
- * - Serial per watcher (in-flight guard) and serial within a scheduler tick.
- * - Stable sources (bare channels self-heal to the /videos tab).
- * - No duplicates: seen ids + deterministic `<videoId> - title.ext` Drive names.
- * - The newest `keepFiles` unseen videos are considered per check.
- * - Automatic retention is suspended pending Drive ownership verification.
- * - Live/upcoming streams are skipped; finished VODs upload normally.
- * - Drive credentials/folder failures are recorded on the watcher and retried
- *   on the next check; no upload is attempted until the folder is ready.
- */
-
-import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadSettings } from '../settings.js';
 import { filterCookies, downloadWithMetadata, TMP_DIR } from '../downloader.js';
-import { fetchSourceListing, fetchUploadDate, diffNewEntries } from '../bastyon/monitor.js';
+import { fetchSourceListing, fetchUploadDate } from '../bastyon/monitor.js';
+import { createWatcherRunner, createWatcherTicker, WatcherRunError } from '../watchers/runner.js';
+import { buildRemoteFileName, countFolderFiles, folderFiles, planDriveSelection } from './helpers.js';
+import { getDriveClient, ensureAutoUploadFolder, listDriveFolderFiles, uploadFileToDriveFolder } from '../gdrive.js';
 import * as watchers from './watchers.js';
-import {
-  buildRemoteFileName,
-  countFolderFiles,
-  folderFiles,
-  selectCandidateEntries,
-  sortNewestFirst,
-  videoIdFromDriveFileName,
-} from './helpers.js';
-import {
-  getDriveClient,
-  ensureAutoUploadFolder,
-  listDriveFolderFiles,
-  uploadFileToDriveFolder,
-} from '../gdrive.js';
 
-const TICK_MS = 60 * 1000;
+const run = createWatcherRunner(watchers, 'drive');
 
-let ticker = null;
-let tickRunning = false;
-const activeRuns = new Set();
-
-function resolveCookiesPath() {
-  const settings = loadSettings();
-  let cookiesPath = settings.cookiesPath && existsSync(settings.cookiesPath) ? settings.cookiesPath : null;
-  if (cookiesPath) cookiesPath = filterCookies(cookiesPath);
-  return cookiesPath;
-}
-
-/** Local YYYYMMDD for a timestamp (used for the creation-date cutoff). */
-function yyyymmdd(ts) {
-  const d = new Date(ts || Date.now());
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${d.getFullYear()}${m}${day}`;
-}
-
-function safePathSegment(value) {
-  return String(value || '').replace(/[^A-Za-z0-9_-]/g, '_');
-}
-
-/**
- * Canonical single-video URL. Playlist listings sometimes carry a `list=`
- * query on each entry, which the downloader deliberately rejects. The video id
- * is authoritative, so drop playlist parameters for both metadata lookup and
- * download.
- */
-function canonicalVideoUrl(entry) {
-  const id = String(entry?.videoId || '').replace(/[^A-Za-z0-9_-]/g, '');
-  if (id) return `https://www.youtube.com/watch?v=${id}`;
-  return entry?.url || '';
-}
-
-/** Start the 60s Google Drive Auto scheduler (idempotent; runs one immediate tick). */
-export function startGdriveWatcherScheduler({ intervalMs = TICK_MS } = {}) {
-  if (ticker) return ticker;
-  console.log(`[GDrive Auto] Scheduler started (tick every ${Math.round(intervalMs / 1000)}s).`);
-
-  const tick = async () => {
-    if (tickRunning) return;
-    const leave = work.enter();
-    if (!leave) return;
-    tickRunning = true;
-    try {
-      const due = watchers.listWatchers({ summaries: false }).filter((w) => watchers.isDue(w));
-      for (const w of due) {
-        if (work.paused) break;
-        try {
-          await runWatcherCheck(w.id, { reason: 'schedule' });
-        } catch (e) {
-          console.error(`[GDrive Auto] Scheduled check failed for watcher ${w.id}:`, e.message);
-        }
-      }
-    } catch (e) {
-      console.error('[GDrive Auto] Scheduler tick failed:', e.message);
-    } finally {
-      leave();
-      tickRunning = false;
-    }
-  };
-
-  tick();
-  ticker = setInterval(tick, intervalMs);
-  return ticker;
-}
-
-/** Stop the scheduler (used by tests). */
-export function stopGdriveWatcherScheduler() {
-  if (ticker) clearInterval(ticker);
-  ticker = null;
-  tickRunning = false;
-  activeRuns.clear();
-}
-
-/**
- * Run one watcher check. Pipeline functions are injectable for tests.
- */
-export async function runWatcherCheck(watcherId, {
-  reason = 'manual',
+export function runWatcherCheck(id, {
   fetchListing = fetchSourceListing,
   fetchDate = fetchUploadDate,
   downloadVideo = downloadWithMetadata,
@@ -125,274 +18,114 @@ export async function runWatcherCheck(watcherId, {
   ensureFolder = ensureAutoUploadFolder,
   listFolderFiles = listDriveFolderFiles,
   uploadFile = uploadFileToDriveFolder,
+  ...options
 } = {}) {
-  if (activeRuns.has(watcherId)) {
-    const err = new Error('A check for this watcher is already running. Try again in a moment.');
-    err.statusCode = 409;
-    throw err;
-  }
-
-  let watcher = watchers.getWatcher(watcherId);
-  if (!watcher) {
-    const err = new Error('Watcher not found.');
-    err.statusCode = 404;
-    throw err;
-  }
-  if (!watcher.enabled && reason === 'schedule') return { skipped: true, reason: 'disabled' };
-  if (watcher.baselineStatus === 'review') {
-    return { skipped: true, reason: 'baseline_review' };
-  }
-
-  loadSettings();
-  activeRuns.add(watcherId);
-  const abortController = new AbortController();
-  const deps = { getDrive, ensureFolder, listFolderFiles, uploadFile, downloadVideo, fetchDate };
-
-  try {
-    // 1. Self-heal bare channel URLs to the stable /videos tab.
-    const normalizedUrl = watchers.normalizeSourceUrl(watcher.type, watcher.sourceUrl);
-    if (normalizedUrl && normalizedUrl !== watcher.sourceUrl) {
-      watchers.updateWatcher(watcherId, { sourceUrl: normalizedUrl }, { operator: false });
-      watcher = watchers.getWatcher(watcherId);
-      if (!watcher) throw Object.assign(new Error('Watcher was deleted during the check.'), { statusCode: 404 });
-      console.log(`[GDrive Auto] Normalized source URL for "${watcher.name}" → ${normalizedUrl}`);
+  return run(id, { ...options, fetchListing, fetchDate }, async context => {
+    const { check, mutate, storeJob, complete, fail, classifyOne, signal, now, result } = context;
+    const watcher = check();
+    const jobs = context.jobs.filter(job => {
+      if (!job.destinationId || !watcher.driveFolderId || job.destinationId === watcher.driveFolderId) return true;
+      storeJob(job.id, { phase: 'review', errorCode: 'DESTINATION_CHANGED' });
+      return false;
+    });
+    const baseline = jobs.find(job => job.bypassDate);
+    const ready = [];
+    for (const job of baseline ? [baseline] : jobs) {
+      const classified = await classifyOne(job);
+      if (classified) ready.push(classified);
     }
+    if (!ready.length && !watcher.driveFolderId) return;
 
-    // 2. Poll the source (metadata only).
-    let entries;
-    let filteredLiveIds = [];
+    let drive;
+    let folder;
+    let files;
     try {
-      const listing = await fetchListing(watcher.sourceUrl, { abortSignal: abortController.signal });
-      entries = listing.entries;
-      filteredLiveIds = listing.filteredLiveIds || [];
-    } catch (e) {
-      watchers.recordCheck(watcherId, 'error', e.message);
-      return {
-        checked: 0, new: 0, uploaded: [], failed: [{ error: e.message }],
-        skippedExisting: 0, skippedByDate: 0, skippedBacklog: 0, pruned: 0, warnings: [],
-      };
-    }
-    watchers.updatePollStats(watcherId, entries.length);
-
-    // 3. Stability guard: refuse a throttled/truncated listing.
-    watcher = watchers.getWatcher(watcherId);
-    if (!watcher) throw Object.assign(new Error('Watcher was deleted during the check.'), { statusCode: 404 });
-    if (watcher.type === 'channel' && watchers.isSuspiciouslySmall(watcher, entries.length)) {
-      const msg = `Suspiciously small listing (${entries.length} videos vs usual ~${watcher.maxEntriesSeen}) — possible throttled/truncated poll. Skipping check; nothing uploaded or marked.`;
-      watchers.recordCheck(watcherId, 'error', msg);
-      console.warn(`[GDrive Auto] Watcher "${watcher.name}": ${msg}`);
-      return {
-        checked: entries.length, new: 0, uploaded: [], failed: [],
-        skippedExisting: 0, skippedByDate: 0, skippedBacklog: 0, pruned: 0,
-        warnings: [msg], abortedUnstable: true,
-      };
+      drive = getDrive();
+      if (watcher.driveFolderId) {
+        folder = { id: watcher.driveFolderId };
+      } else {
+        check();
+        folder = await ensureFolder(drive, watcher.folderName, { beforeWrite: check });
+        if (!folder?.id) throw new Error('The Drive destination returned no folder ID.');
+        context.bindFolder(folder);
+      }
+      files = await listFolderFiles(drive, folder.id);
+      mutate(current => { current.driveFileCount = countFolderFiles(files); });
+    } catch (err) {
+      if (err instanceof WatcherRunError || err.code === 'STORE_UNAVAILABLE') throw err;
+      result.setupError = 'Could not prepare the Drive folder.';
+      return;
     }
 
-    const result = {
-      checked: entries.length,
-      new: 0,
-      uploaded: [],
-      failed: [],
-      skippedExisting: 0,
-      skippedByDate: 0,
-      skippedBacklog: 0,
-      pruned: 0,
-      warnings: [],
-    };
+    const localJobs = Object.values(check().jobs);
+    const receipts = new Map(localJobs.filter(job => job.phase === 'succeeded' && job.fileId && job.destinationId === folder.id).map(job => [job.fileId, job]));
+    const managed = folderFiles(files).flatMap(file => {
+      const receipt = receipts.get(file.id);
+      return receipt ? [{ id: file.id, rank: receipt.rank }] : [];
+    });
+    const present = new Set(managed.map(file => receipts.get(file.id).videoId));
+    const candidates = ready.filter(job => {
+      if (!present.has(job.videoId)) return true;
+      storeJob(job.id, { phase: 'excluded', errorCode: 'ALREADY_DELIVERED' });
+      result.skippedExisting++;
+      return false;
+    });
+    const plan = planDriveSelection(candidates, managed, watcher.keepFiles);
+    for (const job of plan.superseded) storeJob(job.id, { phase: 'superseded', errorCode: 'NEWER_FILES_RETAINED' });
+    result.skippedBacklog = plan.superseded.length;
+    if (!plan.candidates.length) return;
 
-    // 4. First check: seed future-only, or upload the newest existing video.
-    if (!watcher.seeded) {
-      return await runFirstCheck(watcherId, watcher, entries, filteredLiveIds, deps, result, abortController.signal);
-    }
-
-    // 5. Preserve the existing per-check backlog limit during retention suspension.
-    const fresh = diffNewEntries(entries, new Set(watcher.seenVideoIds || []));
-    result.new = fresh.length;
-    if (!fresh.length) {
-      const house = await processEntries(watcherId, watcher, [], deps, result, abortController.signal);
-      finishCheck(watcherId, result, house.setupError);
-      return result;
-    }
-
-    const { candidates, backlog } = selectCandidateEntries(fresh, watcher.keepFiles);
-    if (backlog.length) {
-      watchers.markSeen(watcherId, backlog.map((e) => e.videoId));
-      result.skippedBacklog = backlog.length;
-      console.log(`[GDrive Auto] Watcher "${watcher.name}": skipping ${backlog.length} older unseen video(s) — upload selection is limited to ${watcher.keepFiles} per check.`);
-    }
-
-    // 6. Creation-date cutoff for channels only (playlists are curator-defined).
-    let eligible = candidates;
-    if (watcher.type === 'channel' && candidates.length) {
-      const cutoffDay = yyyymmdd(watcher.createdAt);
-      eligible = [];
-      for (const entry of candidates) {
-        let uploadDate = null;
-        try {
-          uploadDate = await deps.fetchDate(canonicalVideoUrl(entry), { abortSignal: abortController.signal });
-        } catch {
-          uploadDate = null;
+    const settings = loadSettings();
+    const cookiesPath = settings.cookiesPath && existsSync(settings.cookiesPath) ? filterCookies(settings.cookiesPath) : null;
+    const scratch = join(TMP_DIR, 'gdrive-auto');
+    mkdirSync(scratch, { recursive: true });
+    for (const job of plan.candidates) {
+      const current = check();
+      const directory = mkdtempSync(join(scratch, `${job.videoId}-`));
+      let dispatched = false;
+      let keepFile = false;
+      try {
+        storeJob(job.id, { phase: 'downloading', destinationId: folder.id, configVersion: current.configVersion });
+        const meta = await downloadVideo(job.url, {
+          format: current.format, quality: current.quality, audioLanguage: current.audioLanguage,
+          cookiesPath, abortSignal: signal, outputDir: directory,
+        });
+        const name = buildRemoteFileName(job.videoId, meta.filePath);
+        const size = statSync(meta.filePath).size;
+        storeJob(job.id, { phase: 'uploading', fileName: name, fileSize: size });
+        check();
+        dispatched = true;
+        const file = await uploadFile(drive, meta.filePath, folder.id, name, null, signal, { beforeWrite: check });
+        if (!file?.id) throw new Error('Drive did not return a file ID.');
+        complete(job, { fileId: file.id, fileName: name, title: meta.title, size });
+        watchers.mutateWatcher(id, active => {
+          if (active.driveFolderId === folder.id) active.driveFileCount++;
+          else return false;
+        });
+      } catch (err) {
+        if (err.code === 'STORE_UNAVAILABLE') {
+          keepFile = true;
+          throw err;
         }
-        if (uploadDate && uploadDate < cutoffDay) {
-          watchers.markSeen(watcherId, [entry.videoId]);
-          result.skippedByDate += 1;
-          console.log(`[GDrive Auto] Skipping "${entry.title}" (${entry.videoId}): published ${uploadDate}, before watcher creation.`);
-          continue;
+        if (err.code === 'WATCHER_STALE') {
+          storeJob(job.id, { phase: dispatched ? 'review' : 'pending', errorCode: dispatched ? 'DESTINATION_CHANGED' : null }, { receipt: true });
+          throw err;
         }
-        eligible.push(entry);
+        const quotaRejected = err.message === 'GOOGLE_DRIVE_QUOTA_EXCEEDED';
+        fail(job, err, dispatched && !quotaRejected
+          ? { phase: 'review', errorCode: 'DRIVE_UPLOAD_UNKNOWN' }
+          : { phase: 'retry_wait', nextAttemptAt: now() + 60_000,
+            errorCode: quotaRejected ? 'DRIVE_QUOTA_EXCEEDED' : 'DOWNLOAD_FAILED' });
+        if (quotaRejected) break;
+      } finally {
+        if (!keepFile) {
+          try { rmSync(directory, { recursive: true, force: true }); } catch { /* Retain upload outcome. */ }
+        }
       }
     }
-
-    // 7. Download and upload.
-    if (eligible.length) {
-      const proc = await processEntries(watcherId, watcher, eligible, deps, result, abortController.signal);
-      finishCheck(watcherId, result, proc.setupError);
-    } else {
-      const house = await processEntries(watcherId, watcher, [], deps, result, abortController.signal);
-      finishCheck(watcherId, result, house.setupError);
-    }
-    return result;
-  } finally {
-    activeRuns.delete(watcherId);
-  }
+  });
 }
 
-/** Handle the first check after watcher creation. */
-async function runFirstCheck(watcherId, watcher, entries, filteredLiveIds, deps, result, abortSignal) {
-  const ordered = sortNewestFirst(entries);
-
-  if (watcher.initialMode === 'future' || ordered.length === 0) {
-    watchers.markSeeded(watcherId, [...ordered.map((e) => e.videoId), ...filteredLiveIds]);
-    watchers.recordCheck(watcherId, 'ok', '');
-    console.log(`[GDrive Auto] Watcher "${watcher.name}" seeded with ${ordered.length} existing video(s). Future videos will upload.`);
-    return { ...result, seeded: true, discovered: ordered.length, new: 0 };
-  }
-
-  const latest = ordered[0];
-  // Mark the rest seen, but keep `seeded=false` until the latest video is
-  // terminal. If Drive is temporarily unavailable, the next check must retry
-  // the first-check path (which bypasses the creation-date cutoff) instead of
-  // treating the old "latest" as a normal candidate and skipping it by date.
-  watchers.markSeen(watcherId, [...ordered.slice(1).map((e) => e.videoId), ...filteredLiveIds]);
-  result.new = 1;
-  console.log(`[GDrive Auto] Watcher "${watcher.name}" first check: uploading newest existing video "${latest.title}" (${latest.videoId}).`);
-
-  const proc = await processEntries(watcherId, watcher, [latest], deps, result, abortSignal);
-  if (!proc.setupError && (result.uploaded.length > 0 || result.skippedExisting > 0)) {
-    watchers.markSeeded(watcherId, []);
-  }
-  finishCheck(watcherId, result, proc.setupError);
-  return { ...result, discovered: ordered.length };
-}
-
-/**
- * Ensure the Drive folder, then download and upload each entry.
- * Returns { setupError } when Drive itself is not ready (no downloads happen).
- */
-async function processEntries(watcherId, watcher, entries, deps, result, abortSignal) {
-  // Idle watcher that has never uploaded: don't create an empty Drive folder.
-  if (!entries.length && !watcher.driveFolderId) return { setupError: null };
-
-  let drive;
-  let folder;
-  try {
-    drive = deps.getDrive();
-    folder = await deps.ensureFolder(drive, watcher.folderName);
-    watchers.setDriveFolder(watcherId, folder);
-  } catch (e) {
-    return { setupError: `Google Drive setup failed: ${e.message}` };
-  }
-
-  let existingFiles;
-  try {
-    existingFiles = await deps.listFolderFiles(drive, folder.id);
-    watchers.updateDriveFileCount(watcherId, countFolderFiles(existingFiles));
-  } catch (e) {
-    return { setupError: `Google Drive folder check failed: ${e.message}` };
-  }
-
-  const existingVideoIds = new Set(
-    folderFiles(existingFiles).map((f) => videoIdFromDriveFileName(f.name)).filter(Boolean),
-  );
-  const cookiesPath = entries.length ? resolveCookiesPath() : null;
-  let fileCount = countFolderFiles(existingFiles);
-
-  for (const entry of entries) {
-    const current = watchers.getWatcher(watcherId);
-    if (!current) break; // deleted mid-run
-
-    if (existingVideoIds.has(entry.videoId)) {
-      watchers.markSeen(watcherId, [entry.videoId]);
-      result.skippedExisting += 1;
-      console.log(`[GDrive Auto] Already on Drive, skipping "${entry.title}" (${entry.videoId}).`);
-      continue;
-    }
-
-    const tempDir = join(TMP_DIR, 'gdrive-auto', safePathSegment(watcherId), safePathSegment(entry.videoId));
-    try {
-      rmSync(tempDir, { recursive: true, force: true });
-      mkdirSync(tempDir, { recursive: true });
-
-      console.log(`[GDrive Auto] Watcher "${current.name}" downloading "${entry.title}" (${entry.videoId})…`);
-      const meta = await deps.downloadVideo(canonicalVideoUrl(entry), {
-        format: current.format,
-        quality: current.quality,
-        audioLanguage: current.audioLanguage,
-        cookiesPath,
-        onProgress: null,
-        abortSignal,
-        outputDir: tempDir,
-      });
-
-      const remoteName = buildRemoteFileName(entry.videoId, meta.filePath);
-      const file = await deps.uploadFile(drive, meta.filePath, folder.id, remoteName, null, abortSignal);
-      existingVideoIds.add(entry.videoId);
-
-      watchers.updateDriveFileCount(watcherId, ++fileCount);
-      const warning = '';
-
-      const fileSize = existsSync(meta.filePath) ? statSync(meta.filePath).size : 0;
-      watchers.logUpload(watcherId, {
-        videoId: entry.videoId,
-        fileId: file.id,
-        fileName: remoteName,
-        title: meta.title,
-        size: fileSize,
-        warning,
-      });
-      watchers.markSeen(watcherId, [entry.videoId]);
-      result.uploaded.push({
-        videoId: entry.videoId,
-        title: meta.title,
-        fileId: file.id,
-        fileName: remoteName,
-        warning,
-      });
-      console.log(`[GDrive Auto] ✅ Uploaded "${meta.title}" → ${remoteName}`);
-    } catch (e) {
-      console.error(`[GDrive Auto] ❌ Failed "${entry.title}" (${entry.videoId}):`, e.message);
-      watchers.recordFailure(watcherId, { videoId: entry.videoId, error: e.message });
-      result.failed.push({ videoId: entry.videoId, title: entry.title, error: e.message });
-    } finally {
-      try {
-        rmSync(tempDir, { recursive: true, force: true });
-      } catch { /* best effort */ }
-    }
-  }
-
-  return { setupError: null };
-}
-
-/** Record the final watcher status for a completed check. */
-function finishCheck(watcherId, result, setupError = null) {
-  if (setupError) result.setupError = setupError;
-  const failed = result.failed.length;
-  const parts = [];
-  if (setupError) parts.push(setupError);
-  if (failed) parts.push(`${failed} video(s) failed — see recent errors.`);
-  if (result.warnings.length) parts.push(...result.warnings.slice(0, 3));
-  const errorText = parts.join(' ');
-
-  const status = setupError || (failed && !result.uploaded.length) ? 'error' : 'ok';
-  watchers.recordCheck(watcherId, status, errorText);
-}
+const ticker = createWatcherTicker('GDrive Auto', watchers, runWatcherCheck);
+export const startGdriveWatcherScheduler = ticker.start;
+export const stopGdriveWatcherScheduler = ticker.stop;

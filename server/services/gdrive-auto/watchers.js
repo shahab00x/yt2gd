@@ -203,7 +203,7 @@ export function isFolderNameTaken(folderName, excludeId = null) {
   const target = sanitizeDriveFolderName(folderName).toLowerCase();
   if (!target) return false;
   return repository.read().watchers.some((w) => {
-    if (excludeId && w.id === excludeId) return false;
+    if (w.deletedAt || w.id === excludeId) return false;
     const existing = sanitizeDriveFolderName(w.folderName || w.name).toLowerCase();
     return existing === target;
   });
@@ -255,11 +255,12 @@ export function toSummary(w) {
 /** Full list (summaries) or raw records. */
 export function listWatchers({ summaries = true } = {}) {
   const { watchers } = repository.read();
-  return summaries ? watchers.map(toSummary) : watchers;
+  const current = watchers.filter(watcher => !watcher.deletedAt);
+  return summaries ? current.map(toSummary) : current;
 }
 
 export function getWatcher(id) {
-  return repository.read().watchers.find((w) => w.id === id) || null;
+  return repository.read().watchers.find((w) => w.id === id && !w.deletedAt) || null;
 }
 
 export function createWatcher(data) {

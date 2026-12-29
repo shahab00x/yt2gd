@@ -63,6 +63,7 @@ const E = 'eeeeeeeeeee';
 function makeDeps({
   entries,
   reason = 'schedule',
+  now = Date.now,
   filteredLiveIds = [],
   existingFiles = [],
   uploadImpl = null,
@@ -75,11 +76,11 @@ function makeDeps({
   let fileCounter = 0;
 
   const deps = {
-    reason,
+    reason, now,
     fetchListing: async () => ({ entries, filteredLiveIds }),
     fetchDate: async (url, options) => {
       calls.dates.push({ url, options });
-      return fetchDateImpl ? fetchDateImpl(url) : null;
+      return fetchDateImpl ? fetchDateImpl(url) : '29990101';
     },
     downloadVideo: async (url, options) => {
       calls.downloads.push({ url, options });
@@ -153,7 +154,7 @@ test('first check (future) only seeds and never calls YouTube download or Drive'
   for (const id of [A, B, C]) assert.ok(afterW.seenVideoIds.includes(id));
 });
 
-test('normal check uploads only the newest keepFiles unseen videos and marks the backlog seen', async () => {
+test('normal check persists older candidates while uploading the highest-ranked available jobs', async () => {
   const w = makeWatcher({ keepFiles: 2 });
   watchers.markSeeded(w.id, []);
   const entries = [entry(C, 300), entry(E, 100), entry(A, 500), entry(D, 200), entry(B, 400)];
@@ -162,7 +163,8 @@ test('normal check uploads only the newest keepFiles unseen videos and marks the
   const result = await runWatcherCheck(w.id, deps);
 
   assert.equal(result.uploaded.length, 2);
-  assert.equal(result.skippedBacklog, 3);
+  assert.equal(result.skippedBacklog, 0);
+  for (const id of [C, D, E]) assert.equal(watchers.findJob(w.id, id).phase, 'pending');
   assert.deepEqual(
     calls.downloads.map((d) => d.url),
     [`https://www.youtube.com/watch?v=${A}`, `https://www.youtube.com/watch?v=${B}`],
@@ -174,6 +176,8 @@ test('normal check uploads only the newest keepFiles unseen videos and marks the
 test('a manual replacement uploads without pruning a mixed folder', async () => {
   const w = makeWatcher({ keepFiles: 2 });
   watchers.markSeeded(w.id, []);
+  watchers.setDriveFolder(w.id, { id: 'folder-1', name: 'test' });
+  watchers.logUpload(w.id, { videoId: A, fileId: 'old-file', title: 'known earlier upload' });
   const existingFiles = [
     {
       id: 'old-file',
@@ -192,7 +196,7 @@ test('a manual replacement uploads without pruning a mixed folder', async () => 
 
   const result = await runWatcherCheck(w.id, deps);
 
-  assert.equal(result.skippedExisting, 1);
+  assert.equal(result.skippedExisting, 0);
   assert.equal(result.uploaded.length, 1);
   assert.equal(calls.downloads.length, 1);
   assert.equal(calls.downloads[0].url, `https://www.youtube.com/watch?v=${B}`);
@@ -202,34 +206,33 @@ test('a manual replacement uploads without pruning a mixed folder', async () => 
   assert.equal(calls.uploads.length, 1);
 });
 
-test('a failed first upload leaves the watcher unseeded and retries on the first-check path', async () => {
+test('a failed latest baseline delivery retries the same persisted job after further discovery', async () => {
   const w = makeWatcher({ keepFiles: 2 });
   const entries = [entry(A, 300), entry(B, 200), entry(C, 100)];
-  let fail = true;
-
+  const start = Date.now();
   const first = makeDeps({
-    entries,
-    uploadImpl: async () => {
-      if (fail) throw new Error('simulated quota error');
-      return { id: 'uploaded-file-ok', name: 'retry-ok.mp4' };
-    },
+    entries, now: () => start,
+    uploadImpl: async () => { throw new Error('GOOGLE_DRIVE_QUOTA_EXCEEDED'); },
   });
   const result1 = await runWatcherCheck(w.id, first.deps);
   assert.equal(result1.failed.length, 1);
   let afterW = watchers.getWatcher(w.id);
-  assert.equal(afterW.seeded, false);
-  assert.ok(!afterW.seenVideoIds.includes(A));
+  assert.equal(afterW.seeded, true);
+  assert.ok(afterW.seenVideoIds.includes(A));
+  const baselineId = watchers.findJob(w.id, A).id;
+  assert.equal(watchers.findJob(w.id, A).phase, 'retry_wait');
   assert.ok(afterW.seenVideoIds.includes(B));
   assert.ok(afterW.seenVideoIds.includes(C));
 
-  fail = false;
-  const second = makeDeps({ entries });
+  const second = makeDeps({ entries: [entry(D, 400), ...entries], now: () => start + 60_000 });
   const result2 = await runWatcherCheck(w.id, second.deps);
   assert.equal(result2.uploaded.length, 1);
   assert.equal(result2.uploaded[0].videoId, A);
   assert.equal(second.calls.dates.length, 0, 'retry of the first-check path must bypass the date cutoff');
   afterW = watchers.getWatcher(w.id);
   assert.equal(afterW.seeded, true);
+  assert.equal(watchers.findJob(w.id, A).id, baselineId);
+  assert.equal(watchers.findJob(w.id, D).phase, 'pending');
 });
 
 test('a listing beyond the old cap retains all seen IDs through an identical poll', async () => {
@@ -333,6 +336,12 @@ test('an idle check leaves an over-full watcher Drive folder intact', async () =
 test('an already-present candidate does not trigger Drive retention', async () => {
   const w = makeWatcher({ keepFiles: 1 });
   watchers.markSeeded(w.id, []);
+  watchers.setDriveFolder(w.id, { id: 'folder-1', name: 'test' });
+  watchers.logUpload(w.id, { videoId: A, fileId: 'media', title: 'confirmed prior upload' });
+  watchers.mutateWatcher(w.id, watcher => {
+    watcher.sourceRevision++;
+    watcher.seenVideoIds = [];
+  });
   const { deps, calls } = makeDeps({
     entries: [entry(A, 100)],
     existingFiles: [
@@ -373,4 +382,57 @@ test('a keep-count PUT saves the setting without contacting Drive', async () => 
   assert.equal(response.body.warning, '');
   assert.equal(response.body.watcher.keepFiles, 1);
   assert.equal(watchers.getWatcher(w.id).driveFileCount, 6);
+});
+
+test('editing a Drive watcher while a download waits prevents an upload', async () => {
+  const w = makeWatcher({ keepFiles: 1 });
+  watchers.markSeeded(w.id, [A]);
+  let release;
+  let starting;
+  const held = new Promise(resolve => { release = resolve; });
+  const entered = new Promise(resolve => { starting = resolve; });
+  const { deps, calls } = makeDeps({
+    entries: [entry(A, 200), entry(B, 300)],
+    downloadImpl: async (_, { outputDir }) => {
+      starting();
+      await held;
+      const filePath = join(outputDir, 'fixture.mp4');
+      writeFileSync(filePath, 'synthetic');
+      return { filePath };
+    },
+  });
+  const running = runWatcherCheck(w.id, deps);
+  await entered;
+  watchers.updateWatcher(w.id, { enabled: false });
+  release();
+  const result = await running;
+  assert.equal(result.reason, 'stale');
+  assert.equal(calls.uploads.length, 0);
+  assert.equal(watchers.findJob(w.id, B).phase, 'pending');
+});
+
+test('a late Drive receipt after reset is recorded against the original job only', async () => {
+  const w = makeWatcher({ keepFiles: 1 });
+  watchers.markSeeded(w.id, [A]);
+  let release;
+  let dispatched;
+  const held = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { dispatched = resolve; });
+  const { deps, calls } = makeDeps({
+    entries: [entry(A, 200), entry(B, 300)],
+    uploadImpl: async () => {
+      dispatched();
+      await held;
+      return { id: 'late-fixture-file' };
+    },
+  });
+  const running = runWatcherCheck(w.id, deps);
+  await started;
+  watchers.resetHistory(w.id);
+  release();
+  await running;
+  assert.equal(calls.uploads.length, 1);
+  assert.equal(watchers.findJob(w.id, B, 1).fileId, 'late-fixture-file');
+  assert.deepEqual(watchers.getWatcher(w.id).seenVideoIds, []);
+  assert.equal(watchers.findJob(w.id, B), null);
 });

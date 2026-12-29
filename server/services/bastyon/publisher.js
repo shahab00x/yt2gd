@@ -47,7 +47,7 @@ function notFound(message) {
  * State transitions mirror the manual flow: publishing → published, or back
  * to draft (vault locked) / failed (anything else, original file kept).
  */
-export async function publishDraftById(draftId, { abortSignal = null, onEvent = null } = {}) {
+export async function publishDraftById(draftId, { abortSignal = null, onEvent = null, watcherJobId = null, beforeWrite = () => {} } = {}) {
   const emit = (event, data) => {
     try {
       if (typeof onEvent === 'function') onEvent(event, data);
@@ -56,6 +56,11 @@ export async function publishDraftById(draftId, { abortSignal = null, onEvent = 
 
   const draft = drafts.getDraft(draftId);
   if (!draft) throw notFound('Draft not found.');
+  if (draft.jobId && draft.jobId !== watcherJobId) {
+    throw Object.assign(new Error('Publish this linked draft through its watcher job.'), {
+      code: 'LINKED_DRAFT', statusCode: 409,
+    });
+  }
   if (draft.status === 'publishing' || publishingNow.has(draftId)) {
     throw badRequest('This draft is already publishing.');
   }
@@ -152,6 +157,7 @@ export async function publishDraftById(draftId, { abortSignal = null, onEvent = 
 
     // 5. Upload video to PeerTube (attach thumbnail + title)
     emit('status', { draftId: draft.id, phase: 'upload', message: 'Authenticating with PeerTube…' });
+    beforeWrite();
     const peertubeUrl = await uploadVideo(uploadPath, account, null, (p) => {
       if (p && p.label) emit('progress', { draftId: draft.id, phase: 'upload', label: p.label });
     }, { thumbnailPath: thumbPath, title: draft.title });
@@ -183,6 +189,7 @@ export async function publishDraftById(draftId, { abortSignal = null, onEvent = 
 
     // 7. Broadcast
     emit('status', { draftId: draft.id, phase: 'broadcast', message: 'Broadcasting to the blockchain…' });
+    beforeWrite();
     const txid = await rpc.broadcast(signedTx);
 
     // 8. Success — clean up local files, mark published

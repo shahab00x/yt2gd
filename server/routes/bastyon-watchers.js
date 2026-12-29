@@ -1,3 +1,4 @@
+import { WatcherRunError } from '../services/watchers/runner.js';
 import { StoreUnavailableError } from '../services/json-repository.js';
 import { trackWork } from '../services/deployment/drain.js';
 /**
@@ -15,6 +16,7 @@ const router = Router();
 router.use(requireAuth);
 
 function toError(res, err, fallback = 500) {
+  if (err instanceof WatcherRunError) return res.status(err.statusCode).json({ error: err.message, code: err.code });
   if (err instanceof StoreUnavailableError) {
     return res.status(503).json({ error: err.message, code: err.code, details: err.details });
   }
@@ -93,7 +95,10 @@ router.delete('/:id', (req, res) => {
  */
 router.post('/:id/check', trackWork(async (req, res) => {
   try {
-    const result = await runWatcherCheck(req.params.id, { reason: 'manual' });
+    const result = await runWatcherCheck(req.params.id, {
+      reason: 'manual', allowDisabled: req.body?.allowDisabled === true,
+      expectedConfigVersion: req.body?.configVersion,
+    });
     res.json({ success: true, result });
   } catch (err) {
     toError(res, err);
