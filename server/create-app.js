@@ -9,6 +9,7 @@ import bastyonWatchersRoutes from './routes/bastyon-watchers.js';
 import gdriveWatchersRoutes from './routes/gdrive-watchers.js';
 import { installRequestSecurity } from './services/request-security.js';
 import { CODE_ROOT } from './services/runtime-paths.js';
+import { WatcherRunError } from './services/watchers/runner.js';
 import { StoreUnavailableError } from './services/json-repository.js';
 import { busyResponse, work } from './services/deployment/drain.js';
 
@@ -58,6 +59,9 @@ export function createApp({ deployment, updateBinary, serveClient = true, log = 
   // Global error handler
   app.use((err, req, res, next) => {
     if (res.headersSent) return next(err);
+    if (err instanceof WatcherRunError) {
+      return res.status(err.statusCode).json({ error: err.message, code: err.code });
+    }
     if (err instanceof StoreUnavailableError) {
       return res.status(503).json({ error: err.message, code: err.code, details: err.details });
     }

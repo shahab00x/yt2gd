@@ -42,6 +42,14 @@ export function addSeenIds(watcher, ids) {
 }
 
 export function resetBaseline(watcher, { futureOnly = true, now = Date.now() } = {}) {
+  for (const job of Object.values(watcher.jobs || {})) {
+    if (job.sourceRevision === watcher.sourceRevision && ['pending', 'ready', 'retry_wait', 'downloading', 'staged'].includes(job.phase)) {
+      job.phase = 'cancelled';
+      job.errorCode = 'SOURCE_REPLACED';
+      job.quotaReserved = false;
+      job.updatedAt = now;
+    }
+  }
   watcher.sourceRevision++;
   watcher.configVersion++;
   watcher.baselineStatus = 'awaiting';

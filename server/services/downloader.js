@@ -56,7 +56,7 @@ export function cleanUrl(rawUrl) {
  * Filter cookies.txt to only include domains relevant to YouTube/Google.
  * This prevents "HTTP 413: Request Entity Too Large" errors.
  */
-export function filterCookies(cookiesPath) {
+export function filterCookies(cookiesPath, { outputDirectory = DATA_DIR } = {}) {
   if (!cookiesPath || !existsSync(cookiesPath)) return cookiesPath;
   try {
     const content = readFileSync(cookiesPath, 'utf8');
@@ -71,8 +71,8 @@ export function filterCookies(cookiesPath) {
     });
 
     // Write filtered cookies to data/ directory to avoid triggering file watchers
-    if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
-    const newPath = join(DATA_DIR, 'cookies_filtered.txt');
+    if (!existsSync(outputDirectory)) mkdirSync(outputDirectory, { recursive: true, mode: 0o700 });
+    const newPath = join(outputDirectory, 'cookies_filtered.txt');
     writeFileSync(newPath, filtered.join('\n'));
     return newPath;
   } catch (err) {

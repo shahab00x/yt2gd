@@ -192,7 +192,10 @@ export function validateWatcherInput(data, { partial = false } = {}) {
     out.limitWindowHours = n;
   }
 
-  if (input.enabled !== undefined) out.enabled = Boolean(input.enabled);
+  if (input.enabled !== undefined) {
+    if (typeof input.enabled !== 'boolean') throw new WatcherValidationError('enabled must be a boolean.');
+    out.enabled = input.enabled;
+  }
 
   if (input.defaultTags !== undefined) out.defaultTags = normalizeTags(input.defaultTags);
 
@@ -319,8 +322,11 @@ export function createWatcher(data) {
   return watcher;
 }
 
-export function updateWatcher(id, patch, { operator = true } = {}) {
+export function updateWatcher(id, patch, { operator = true, version, apply } = {}) {
   return mutateWatcher(id, watcher => {
+    if (version !== undefined && version !== watcher.configVersion) {
+      throw Object.assign(new Error('The watcher has changed. Request another preview.'), { statusCode: 409, code: 'PLAN_CHANGED' });
+    }
     const data = { ...patch };
     if (data.sourceUrl !== undefined || data.type !== undefined) {
       data.type ??= watcher.type;
@@ -339,6 +345,7 @@ export function updateWatcher(id, patch, { operator = true } = {}) {
     }
     if (operator && patch.sourceUrl !== undefined) watcher.requestedSourceUrl = String(patch.sourceUrl).trim();
     Object.assign(watcher, clean);
+    apply?.(watcher);
   });
 }
 
@@ -439,6 +446,12 @@ export function getUploadLog(id, limit = 50) {
 }
 
 /** Start a new source revision while retaining previous outcomes and quota. */
-export function resetHistory(id) {
-  return mutateWatcher(id, resetBaseline);
+export function resetHistory(id, { version, apply } = {}) {
+  return mutateWatcher(id, watcher => {
+    if (version !== undefined && version !== watcher.configVersion) {
+      throw Object.assign(new Error('The watcher has changed. Request another preview.'), { statusCode: 409, code: 'PLAN_CHANGED' });
+    }
+    resetBaseline(watcher);
+    apply?.(watcher);
+  });
 }

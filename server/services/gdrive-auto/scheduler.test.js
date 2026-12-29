@@ -356,7 +356,7 @@ test('an already-present candidate does not trigger Drive retention', async () =
   assert.equal(calls.uploads.length, 0);
 });
 
-test('a keep-count PUT saves the setting without contacting Drive', async () => {
+test('an unconfirmed keep-count reduction never contacts Drive', async () => {
   const { default: router } = await import('../../routes/gdrive-watchers.js');
   const w = makeWatcher({ keepFiles: 5 });
   watchers.setDriveFolder(w.id, { id: 'fixture-bound-folder', name: w.folderName });
@@ -378,9 +378,9 @@ test('a keep-count PUT saves the setting without contacting Drive', async () => 
     router.handle(req, res, err => reject(err || new Error('Route did not respond')));
   });
 
-  assert.equal(response.status, 200);
-  assert.equal(response.body.warning, '');
-  assert.equal(response.body.watcher.keepFiles, 1);
+  assert.equal(response.status, 409);
+  assert.equal(response.body.code, 'CONFIRMATION_REQUIRED');
+  assert.equal(watchers.getWatcher(w.id).keepFiles, 5);
   assert.equal(watchers.getWatcher(w.id).driveFileCount, 6);
 });
 

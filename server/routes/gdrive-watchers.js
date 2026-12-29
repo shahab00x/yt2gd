@@ -1,3 +1,4 @@
+import { applyAcceptedDiscovery, createWatcherPreviews } from '../services/watchers/preview.js';
 import { WatcherRunError } from '../services/watchers/runner.js';
 import { StoreUnavailableError } from '../services/json-repository.js';
 import { trackWork } from '../services/deployment/drain.js';
@@ -17,10 +18,11 @@ import {
 } from '../services/gdrive.js';
 
 const router = Router();
+const previews = createWatcherPreviews(watchers, 'drive');
 router.use(requireAuth);
 
 function toError(res, err, fallback = 500) {
-  if (err instanceof WatcherRunError) return res.status(err.statusCode).json({ error: err.message, code: err.code });
+  if (err instanceof WatcherRunError || ['PLAN_CHANGED', 'LISTING_INVALID'].includes(err.code)) return res.status(err.statusCode).json({ error: err.message, code: err.code });
   if (err instanceof StoreUnavailableError) {
     return res.status(503).json({ error: err.message, code: err.code, details: err.details });
   }
@@ -65,66 +67,55 @@ router.post('/', (req, res) => {
   }
 });
 
-/**
- * PUT /api/gdrive/watchers/:id — edit (partial). Renaming a watcher renames its
- * Drive folder (when one exists); a failed rename blocks the name change so the
- * watcher and folder never silently diverge.
- */
-router.put('/:id', trackWork(async (req, res) => {
-  const existing = watchers.getWatcher(req.params.id);
-  if (!existing) return res.status(404).json({ error: 'Watcher not found.' });
+router.post('/:id/preview', trackWork(async (req, res) => {
   try {
-    const body = { ...(req.body || {}) };
-    if (body.type !== undefined || body.sourceUrl !== undefined) {
-      // Validate the resulting type/source pair, not just whichever field the
-      // client sent. Example: changing a channel watcher to "playlist" while
-      // keeping its channel URL must be rejected.
-      const checked = watchers.validateWatcherInput({
-        type: body.type ?? existing.type,
-        sourceUrl: body.sourceUrl ?? existing.sourceUrl,
-      }, { partial: true });
-      body.type = checked.type;
-      body.sourceUrl = checked.sourceUrl;
-    }
+    const watcher = watchers.getWatcher(req.params.id);
+    if (!watcher) return res.status(404).json({ error: 'Watcher not found.' });
+    const change = previews.analyze(watcher, req.body?.action, req.body?.patch);
+    res.json(await previews.preview(req, watcher, change));
+  } catch (err) {
+    toError(res, err);
+  }
+}));
 
-    // Validate before doing any Drive-side rename.
-    const clean = watchers.validateWatcherInput(body, { partial: true });
-    let renamed = false;
-    let warning = '';
-
-    if (clean.folderName && clean.folderName !== existing.folderName) {
-      if (watchers.isFolderNameTaken(clean.folderName, existing.id)) {
-        return res.status(400).json({
-          error: `A watcher already uses the folder "${clean.folderName}". Pick a unique name.`,
-        });
+router.put('/:id', trackWork(async (req, res) => {
+  try {
+    await previews.edit(req.params.id, async () => {
+      const existing = watchers.getWatcher(req.params.id);
+      if (!existing) return res.status(404).json({ error: 'Watcher not found.' });
+      if (req.body?.configVersion !== undefined && req.body.configVersion !== existing.configVersion) {
+        throw new WatcherRunError('PLAN_CHANGED', 'The watcher has changed. Request another preview.');
       }
-      if (existing.driveFolderId) {
-        try {
-          const drive = getDriveClient();
-          await renameDriveFolder(drive, existing.driveFolderId, clean.folderName);
-          renamed = true;
-        } catch (err) {
-          if (err instanceof StoreUnavailableError) throw err;
-          if (isNotFoundError(err)) {
-            // The folder was deleted manually. Forget the stale id; the next
-            // check recreates it under the new name.
-            watchers.setDriveFolder(existing.id, {});
-            warning = 'The previous Drive folder no longer exists; it will be recreated on the next check.';
-          } else {
-            return res.status(502).json({
-              error: `Could not rename the Drive folder, so the watcher name was not changed: ${err.message}`,
-            });
+      const body = { ...req.body };
+      const change = previews.analyze(existing, 'edit', body);
+      const plan = await previews.verify(req, existing, change, change.sourceChanged || change.keepReduced);
+      let renamed = false;
+      let warning = '';
+      if (change.clean.folderName && change.clean.folderName !== existing.folderName) {
+        if (watchers.isFolderNameTaken(change.clean.folderName, existing.id)) {
+          return res.status(400).json({ error: 'A watcher already uses that folder name.' });
+        }
+        if (existing.driveFolderId) {
+          try {
+            const drive = getDriveClient();
+            await renameDriveFolder(drive, existing.driveFolderId, change.clean.folderName);
+            renamed = true;
+          } catch (err) {
+            if (err instanceof StoreUnavailableError) throw err;
+            if (!isNotFoundError(err)) return res.status(502).json({ error: 'Could not rename the existing Drive folder.' });
+            warning = 'The previous Drive folder is missing.';
           }
         }
       }
-    }
-
-    const updated = watchers.updateWatcher(existing.id, body);
-    if (!updated) return res.status(404).json({ error: 'Watcher not found.' });
-
-    res.json({ success: true, watcher: watchers.toSummary(updated), renamed, warning });
+      const updated = watchers.updateWatcher(existing.id, body, {
+        version: existing.configVersion,
+        apply: plan?.discovery ? watcher => applyAcceptedDiscovery(watcher, plan.discovery, plan.ranked) : undefined,
+      });
+      if (!updated) return res.status(404).json({ error: 'Watcher not found.' });
+      res.json({ success: true, watcher: watchers.toSummary(updated), renamed, warning });
+    });
   } catch (err) {
-    toError(res, err, 500);
+    toError(res, err);
   }
 }));
 
@@ -132,23 +123,29 @@ router.put('/:id', trackWork(async (req, res) => {
  * DELETE /api/gdrive/watchers/:id — removes the watcher only. Its Drive folder
  * and files are intentionally left untouched.
  */
-router.delete('/:id', (req, res) => {
+router.delete('/:id', trackWork(async (req, res) => previews.edit(req.params.id, async () => {
   const removed = watchers.deleteWatcher(req.params.id);
   if (!removed) return res.status(404).json({ error: 'Watcher not found.' });
   res.json({
     success: true,
     message: 'Watcher removed. Its Drive folder and files were left untouched.',
   });
-});
+})));
 
 /**
  * POST /api/gdrive/watchers/:id/check — run a check immediately.
  */
 router.post('/:id/check', trackWork(async (req, res) => {
   try {
-    const result = await runWatcherCheck(req.params.id, {
-      reason: 'manual', allowDisabled: req.body?.allowDisabled === true,
-      expectedConfigVersion: req.body?.configVersion,
+    const watcher = watchers.getWatcher(req.params.id);
+    if (!watcher) return res.status(404).json({ error: 'Watcher not found.' });
+    const change = previews.analyze(watcher, 'check', { decision: req.body?.decision, allowDisabled: req.body?.allowDisabled });
+    const plan = await previews.verify(req, watcher, change, change.allowDisabled);
+    const { runCheck = runWatcherCheck } = previews.dependencies(req);
+    const result = await runCheck(watcher.id, {
+      reason: 'manual', allowDisabled: change.allowDisabled,
+      expectedConfigVersion: plan ? watcher.configVersion : req.body?.configVersion,
+      ...(plan ? { fetchListing: async () => plan.listing, confirm: change.decision } : {}),
     });
     res.json({ success: true, result });
   } catch (err) {
@@ -156,14 +153,22 @@ router.post('/:id/check', trackWork(async (req, res) => {
   }
 }));
 
-/**
- * POST /api/gdrive/watchers/:id/reset — clear seen history/logs while keeping
- * configuration and the Drive folder. The next check re-learns existing videos.
- */
-router.post('/:id/reset', (req, res) => {
-  const reset = watchers.resetHistory(req.params.id);
-  if (!reset) return res.status(404).json({ error: 'Watcher not found.' });
-  res.json({ success: true, watcher: watchers.toSummary(reset) });
-});
+router.post('/:id/reset', trackWork(async (req, res) => {
+  try {
+    await previews.edit(req.params.id, async () => {
+      const watcher = watchers.getWatcher(req.params.id);
+      if (!watcher) return res.status(404).json({ error: 'Watcher not found.' });
+      const plan = await previews.verify(req, watcher, previews.analyze(watcher, 'reset'), true);
+      const updated = watchers.resetHistory(watcher.id, {
+        version: watcher.configVersion,
+        apply: current => applyAcceptedDiscovery(current, plan.discovery, plan.ranked),
+      });
+      if (!updated) return res.status(404).json({ error: 'Watcher not found.' });
+      res.json({ success: true, watcher: watchers.toSummary(updated) });
+    });
+  } catch (err) {
+    toError(res, err);
+  }
+}));
 
 export default router;

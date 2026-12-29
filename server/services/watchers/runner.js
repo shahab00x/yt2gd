@@ -77,7 +77,7 @@ export function createWatcherRunner(watchers, kind) {
     function storeJob(jobId, patch, { receipt = false } = {}) {
       const update = watcher => {
         const job = watcher.jobs[jobId];
-        if (!job) return false;
+        if (!job || (job.phase === 'cancelled' && ['pending', 'staged'].includes(patch.phase))) return false;
         Object.assign(job, patch, { updatedAt: now() });
       };
       return receipt ? watchers.mutateWatcher(id, update) : mutate(update);

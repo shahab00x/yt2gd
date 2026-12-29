@@ -1,3 +1,4 @@
+import { applyAcceptedDiscovery, createWatcherPreviews } from '../services/watchers/preview.js';
 import { WatcherRunError } from '../services/watchers/runner.js';
 import { StoreUnavailableError } from '../services/json-repository.js';
 import { trackWork } from '../services/deployment/drain.js';
@@ -13,10 +14,11 @@ import { getAccountById } from '../services/bastyon/accounts.js';
 import { runWatcherCheck } from '../services/bastyon/scheduler.js';
 
 const router = Router();
+const previews = createWatcherPreviews(watchers, 'bastyon');
 router.use(requireAuth);
 
 function toError(res, err, fallback = 500) {
-  if (err instanceof WatcherRunError) return res.status(err.statusCode).json({ error: err.message, code: err.code });
+  if (err instanceof WatcherRunError || ['PLAN_CHANGED', 'LISTING_INVALID'].includes(err.code)) return res.status(err.statusCode).json({ error: err.message, code: err.code });
   if (err instanceof StoreUnavailableError) {
     return res.status(503).json({ error: err.message, code: err.code, details: err.details });
   }
@@ -56,38 +58,53 @@ router.post('/', (req, res) => {
   }
 });
 
-/**
- * PUT /api/bastyon/watchers/:id — edit (partial). Source URL changes are
- * validated against the watcher's (possibly updated) type.
- */
-router.put('/:id', (req, res) => {
-  const existing = watchers.getWatcher(req.params.id);
-  if (!existing) return res.status(404).json({ error: 'Watcher not found.' });
+router.post('/:id/preview', trackWork(async (req, res) => {
   try {
-    const body = { ...(req.body || {}) };
-    if (body.sourceUrl !== undefined && body.type === undefined) {
-      body.type = existing.type; // keep type-aware URL validation on partial edits
-    }
-    if (body.accountId !== undefined) {
-      const account = getAccountById(body.accountId);
-      if (!account) return res.status(400).json({ error: 'Selected Bastyon account not found.' });
-      body.accountName = account.name;
-    }
-    const updated = watchers.updateWatcher(existing.id, body);
-    res.json({ success: true, watcher: updated });
+    const watcher = watchers.getWatcher(req.params.id);
+    if (!watcher) return res.status(404).json({ error: 'Watcher not found.' });
+    const change = previews.analyze(watcher, req.body?.action, req.body?.patch);
+    res.json(await previews.preview(req, watcher, change));
   } catch (err) {
-    toError(res, err, 400);
+    toError(res, err);
   }
-});
+}));
+
+router.put('/:id', trackWork(async (req, res) => {
+  try {
+    await previews.edit(req.params.id, async () => {
+      const existing = watchers.getWatcher(req.params.id);
+      if (!existing) return res.status(404).json({ error: 'Watcher not found.' });
+      if (req.body?.configVersion !== undefined && req.body.configVersion !== existing.configVersion) {
+        throw new WatcherRunError('PLAN_CHANGED', 'The watcher has changed. Request another preview.');
+      }
+      const body = { ...req.body };
+      const change = previews.analyze(existing, 'edit', body);
+      const plan = await previews.verify(req, existing, change, change.sourceChanged || change.keepReduced);
+      if (body.accountId !== undefined) {
+        const account = getAccountById(body.accountId);
+        if (!account) return res.status(400).json({ error: 'Selected Bastyon account not found.' });
+        body.accountName = account.name;
+      }
+      const updated = watchers.updateWatcher(existing.id, body, {
+        version: existing.configVersion,
+        apply: plan?.discovery ? watcher => applyAcceptedDiscovery(watcher, plan.discovery, plan.ranked) : undefined,
+      });
+      if (!updated) return res.status(404).json({ error: 'Watcher not found.' });
+      res.json({ success: true, watcher: updated });
+    });
+  } catch (err) {
+    toError(res, err);
+  }
+}));
 
 /**
  * DELETE /api/bastyon/watchers/:id
  */
-router.delete('/:id', (req, res) => {
+router.delete('/:id', trackWork(async (req, res) => previews.edit(req.params.id, async () => {
   const removed = watchers.deleteWatcher(req.params.id);
   if (!removed) return res.status(404).json({ error: 'Watcher not found.' });
   res.json({ success: true, message: 'Watcher removed.' });
-});
+})));
 
 /**
  * POST /api/bastyon/watchers/:id/check — run a check immediately
@@ -95,9 +112,15 @@ router.delete('/:id', (req, res) => {
  */
 router.post('/:id/check', trackWork(async (req, res) => {
   try {
-    const result = await runWatcherCheck(req.params.id, {
-      reason: 'manual', allowDisabled: req.body?.allowDisabled === true,
-      expectedConfigVersion: req.body?.configVersion,
+    const watcher = watchers.getWatcher(req.params.id);
+    if (!watcher) return res.status(404).json({ error: 'Watcher not found.' });
+    const change = previews.analyze(watcher, 'check', { decision: req.body?.decision, allowDisabled: req.body?.allowDisabled });
+    const plan = await previews.verify(req, watcher, change, change.allowDisabled);
+    const { runCheck = runWatcherCheck } = previews.dependencies(req);
+    const result = await runCheck(watcher.id, {
+      reason: 'manual', allowDisabled: change.allowDisabled,
+      expectedConfigVersion: plan ? watcher.configVersion : req.body?.configVersion,
+      ...(plan ? { fetchListing: async () => plan.listing, confirm: change.decision } : {}),
     });
     res.json({ success: true, result });
   } catch (err) {
@@ -105,14 +128,22 @@ router.post('/:id/check', trackWork(async (req, res) => {
   }
 }));
 
-/**
- * POST /api/bastyon/watchers/:id/reset — begin a fresh baseline and preserve
- * quota and past outcomes.
- */
-router.post('/:id/reset', (req, res) => {
-  const reset = watchers.resetHistory(req.params.id);
-  if (!reset) return res.status(404).json({ error: 'Watcher not found.' });
-  res.json({ success: true, watcher: reset });
-});
+router.post('/:id/reset', trackWork(async (req, res) => {
+  try {
+    await previews.edit(req.params.id, async () => {
+      const watcher = watchers.getWatcher(req.params.id);
+      if (!watcher) return res.status(404).json({ error: 'Watcher not found.' });
+      const plan = await previews.verify(req, watcher, previews.analyze(watcher, 'reset'), true);
+      const updated = watchers.resetHistory(watcher.id, {
+        version: watcher.configVersion,
+        apply: current => applyAcceptedDiscovery(current, plan.discovery, plan.ranked),
+      });
+      if (!updated) return res.status(404).json({ error: 'Watcher not found.' });
+      res.json({ success: true, watcher: updated });
+    });
+  } catch (err) {
+    toError(res, err);
+  }
+}));
 
 export default router;

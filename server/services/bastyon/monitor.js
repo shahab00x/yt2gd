@@ -9,7 +9,9 @@
  * (`was_live` / `not_live` / unknown) — is kept.
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { loadSettings } from '../settings.js';
 import {
   DEFAULT_UA,
@@ -27,34 +29,36 @@ export { diffNewEntries } from '../watchers/listing.js';
  * ids dropped SOLELY by the live/upcoming filter (used to seed them at
  * watcher-creation time so long-scheduled streams don't re-upload later).
  */
-export async function fetchSourceListing(sourceUrl, { abortSignal = null } = {}) {
+export async function fetchSourceListing(sourceUrl, { abortSignal = null, readOnly = false } = {}) {
   const clean = cleanUrl(sourceUrl);
   if (!clean) throw new Error('Source URL is empty.');
 
   const settings = loadSettings();
-  let cookiesPath = settings.cookiesPath && existsSync(settings.cookiesPath) ? settings.cookiesPath : null;
-  if (cookiesPath) cookiesPath = filterCookies(cookiesPath);
-
-  const options = {
-    dumpSingleJson: true,
-    flatPlaylist: true,
-    skipDownload: true,
-    geoBypass: true,
-    socketTimeout: 120,
-    userAgent: DEFAULT_UA,
-    noWarnings: true,
-    ...(cookiesPath && existsSync(cookiesPath) ? { cookies: cookiesPath } : {}),
-  };
-
-  let stdoutText;
+  let scratch;
   try {
-    stdoutText = await runYtdlpExec(clean, options, { abortSignal, onProgress: null });
-  } catch (err) {
-    if (abortSignal?.aborted) throw new Error('Source check was cancelled.');
-    throw new Error(cleanYtdlpError(err, 'Source check failed.'));
+    let cookiesPath = settings.cookiesPath && existsSync(settings.cookiesPath) ? settings.cookiesPath : null;
+    if (cookiesPath) {
+      const original = cookiesPath;
+      if (readOnly) scratch = mkdtempSync(join(tmpdir(), 'yt2gd-preview-'));
+      cookiesPath = filterCookies(cookiesPath, { outputDirectory: scratch });
+      if (readOnly && cookiesPath === original) throw new Error('Could not prepare an isolated cookie file for this preview.');
+    }
+    const options = {
+      dumpSingleJson: true, flatPlaylist: true, skipDownload: true, geoBypass: true,
+      socketTimeout: 120, userAgent: DEFAULT_UA, noWarnings: true,
+      ...(cookiesPath ? { cookies: cookiesPath } : {}),
+    };
+    let stdout;
+    try {
+      stdout = await runYtdlpExec(clean, options, { abortSignal, onProgress: null });
+    } catch (err) {
+      if (abortSignal?.aborted) throw new Error('Source check was cancelled.');
+      throw new Error(cleanYtdlpError(err, 'Source check failed.'));
+    }
+    return parseCollection(stdout);
+  } finally {
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
   }
-
-  return parseCollection(stdoutText);
 }
 
 /**
