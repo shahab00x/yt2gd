@@ -18,6 +18,8 @@ import { join } from 'node:path';
 import {
   addSeenIds, createWatcherRepository, findWatcherJob, initialWatcherState, recordWatcherSuccess, resetBaseline,
 } from '../watchers/repository.js';
+import { normalizeSourceUrl, CHANNEL_VIDEO_TABS, sourceIdentity } from '../watchers/listing.js';
+export { normalizeSourceUrl, CHANNEL_VIDEO_TABS };
 import { AUDIO_LANGUAGES } from '../downloader.js';
 
 const WATCHERS_PATH = join(DATA_DIR, 'bastyon-watchers.json');
@@ -45,9 +47,6 @@ export const WATCHER_LIMITS = {
 export const FORMATS = ['video', 'audio'];
 export const QUALITIES = ['best', '1080', '720', '480', '360', 'worst'];
 export const WATCHER_TYPES = ['channel', 'playlist'];
-
-/** Stable per-tab video listings (a bare channel URL reads the unstable home tab). */
-export const CHANNEL_VIDEO_TABS = ['videos', 'shorts', 'streams', 'live'];
 
 /** Thin-poll guard: abort checks returning less than this ratio of the historical max (with a floor). */
 export const POLL_GUARD = { minHistory: 20, minRatio: 0.5 };
@@ -82,39 +81,6 @@ export function findJob(id, videoId, revision) {
 function isYouTubeHost(hostname) {
   const h = String(hostname || '').toLowerCase();
   return h === 'youtube.com' || h.endsWith('.youtube.com') || h === 'youtu.be';
-}
-
-/**
- * Normalize a channel source URL to a stable listing tab. A bare channel URL
- * (`/@handle`, `/channel/…`, `/c/…`, `/user/…`) makes yt-dlp read the
- * channel HOME tab — a rotating mix of latest/popular/featured rails whose
- * video set changes over time and surfaces old videos as "new". Appending
- * `/videos` gives a stable reverse-chronological listing. Explicit
- * `/videos|/shorts|/streams|/live` tabs are left untouched; non-channel
- * types and unrecognized shapes pass through unchanged.
- */
-export function normalizeSourceUrl(type, sourceUrl) {
-  const url = String(sourceUrl || '').trim();
-  if (type !== 'channel' || !url) return url;
-  let parsed;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return url;
-  }
-  const segs = parsed.pathname.split('/').filter(Boolean);
-  if (!segs.length) return url;
-  const last = segs[segs.length - 1].toLowerCase();
-  if (CHANNEL_VIDEO_TABS.includes(last)) return url;
-  const first = segs[0].toLowerCase();
-  // Channel roots only: /@handle (any depth without a listing tab),
-  // /channel|/c|/user + id. Everything else (watch pages, feeds, search,
-  // playlists) passes through for yt-dlp to resolve or reject loudly.
-  const isChannelRoot =
-    first.startsWith('@') || (['channel', 'c', 'user'].includes(first) && segs.length >= 2);
-  if (!isChannelRoot) return url;
-  parsed.pathname = `/${segs.join('/')}/videos`;
-  return parsed.toString();
 }
 
 /**
@@ -263,7 +229,7 @@ export function toSummary(w) {
     id: w.id,
     type: w.type,
     name: w.name,
-    sourceUrl: w.sourceUrl,
+    sourceUrl: w.requestedSourceUrl || w.sourceUrl,
     accountId: w.accountId,
     accountName: w.accountName || '',
     format: w.format,
@@ -312,6 +278,9 @@ export function createWatcher(data) {
     type: clean.type,
     name: clean.name,
     sourceUrl: clean.sourceUrl,
+    requestedSourceUrl: String(data.sourceUrl).trim(),
+    sourceIdentity: sourceIdentity(clean.type, clean.sourceUrl),
+    revisionStartedAt: now,
     accountId: clean.accountId,
     accountName: data.accountName || '',
     format: clean.format || WATCHER_DEFAULTS.format,
@@ -345,15 +314,17 @@ export function updateWatcher(id, patch, { operator = true } = {}) {
       data.sourceUrl ??= watcher.sourceUrl;
     }
     const clean = validateWatcherInput(data, { partial: true });
-    const previousSource = normalizeSourceUrl(watcher.type, watcher.sourceUrl);
-    if (clean.sourceUrl !== undefined && (clean.type !== watcher.type || clean.sourceUrl !== previousSource)) {
-      resetBaseline(watcher);
+    const identity = clean.sourceUrl === undefined ? watcher.sourceIdentity : sourceIdentity(clean.type, clean.sourceUrl);
+    if (identity !== watcher.sourceIdentity) {
+      resetBaseline(watcher, { futureOnly: false });
+      watcher.sourceIdentity = identity;
     } else if (operator) {
       watcher.configVersion++;
     }
     if (clean.accountId !== undefined && patch.accountName !== undefined) {
       watcher.accountName = String(patch.accountName || '');
     }
+    if (operator && patch.sourceUrl !== undefined) watcher.requestedSourceUrl = String(patch.sourceUrl).trim();
     Object.assign(watcher, clean);
   });
 }

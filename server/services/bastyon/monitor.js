@@ -16,9 +16,10 @@ import {
   cleanUrl,
   cleanYtdlpError,
   runYtdlpExec,
-  parseJsonEntries,
   filterCookies,
 } from '../downloader.js';
+import { parseCollection } from '../watchers/listing.js';
+export { diffNewEntries } from '../watchers/listing.js';
 
 /**
  * Fetch the current listing of a channel or playlist URL.
@@ -53,28 +54,7 @@ export async function fetchSourceListing(sourceUrl, { abortSignal = null } = {})
     throw new Error(cleanYtdlpError(err, 'Source check failed.'));
   }
 
-  const root = parseSingleJson(stdoutText);
-  const rawEntries = root && Array.isArray(root.entries) ? root.entries : [];
-  const entries = [];
-  const filteredLiveIds = [];
-  for (const raw of rawEntries) {
-    const normalized = normalizeEntry(raw);
-    if (normalized) {
-      entries.push(normalized);
-    } else if (isLiveFiltered(raw)) {
-      const id = typeof raw?.id === 'string' && raw.id ? raw.id : null;
-      if (id) filteredLiveIds.push(id);
-    }
-  }
-  return { entries, filteredLiveIds };
-}
-
-/** True when a raw entry is dropped ONLY by the live/upcoming filter. */
-function isLiveFiltered(e) {
-  if (!e || typeof e !== 'object') return false;
-  if (typeof e.id !== 'string' || !e.id) return false;
-  if (e.is_live === true) return true;
-  return e.live_status === 'is_live' || e.live_status === 'is_upcoming';
+  return parseCollection(stdoutText);
 }
 
 /**
@@ -119,64 +99,7 @@ export async function fetchUploadDate(videoUrl, { abortSignal = null } = {}) {
   }
 }
 
-/** yt-dlp --dump-single-json prints ONE big JSON object (not JSON lines). */
-function parseSingleJson(stdoutText) {
-  const text = String(stdoutText || '').trim();
-  if (!text) return null;
-  try {
-    const parsed = JSON.parse(text);
-    if (parsed && typeof parsed === 'object') return parsed;
-  } catch { /* fall through to line-based parse */ }
-  const lines = parseJsonEntries(text);
-  if (lines.length === 1) return lines[0];
-  if (lines.length > 1) return { entries: lines };
-  // Single-video URL (not a channel/playlist): treat the video itself as the entry.
-  if (lines.length === 0) return null;
-  return null;
-}
-
-function normalizeEntry(e) {
-  if (!e || typeof e !== 'object') return null;
-  // Type guards: only video-ish entries (skip premieres-as-playlists etc.)
-  if (e._type && !['video', 'url', 'url_transparent'].includes(e._type)) return null;
-
-  const videoId = typeof e.id === 'string' && e.id ? e.id : null;
-  if (!videoId) return null;
-
-  // --- Live filtering: drop currently-live and upcoming only ---
-  if (e.is_live === true) return null;
-  const liveStatus = typeof e.live_status === 'string' ? e.live_status : null;
-  if (liveStatus === 'is_live' || liveStatus === 'is_upcoming') return null;
-
-  let url = `https://www.youtube.com/watch?v=${videoId}`;
-  if (typeof e.webpage_url === 'string' && e.webpage_url.startsWith('http')) url = e.webpage_url;
-  else if (typeof e.url === 'string' && e.url.startsWith('http')) url = e.url;
-  else if (typeof e.original_url === 'string' && e.original_url.startsWith('http')) url = e.original_url;
-
-  const timestamp =
-    typeof e.timestamp === 'number' ? e.timestamp
-    : typeof e.release_timestamp === 'number' ? e.release_timestamp
-    : null;
-
-  return {
-    videoId,
-    url,
-    title: typeof e.title === 'string' && e.title ? e.title : videoId,
-    liveStatus,
-    timestamp,
-  };
-}
-
-/** Entries whose videoId is not in the seen set. */
-export function diffNewEntries(entries, seenSet) {
-  const seen = seenSet instanceof Set ? seenSet : new Set(seenSet || []);
-  return (entries || []).filter((e) => e && !seen.has(e.videoId));
-}
-
 /** Oldest-first by publish timestamp (unknown timestamps sort first — they are older-or-unknown, retried deterministically). */
 export function sortOldestFirst(entries) {
   return [...(entries || [])].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
 }
-
-// Re-exported for unit tests (avoids importing youtube-dl-exec paths elsewhere).
-export const __testables = { normalizeEntry, parseSingleJson, isLiveFiltered };

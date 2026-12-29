@@ -1,4 +1,5 @@
 import { createJsonRepository, isId, isRecord, uniqueRecords } from '../json-repository.js';
+import { sourceIdentity } from './listing.js';
 
 const revision = value => Number.isSafeInteger(value) && value > 0;
 const timestamp = value => value === null || (Number.isFinite(value) && value >= 0);
@@ -8,6 +9,7 @@ export function initialWatcherState(playlistAddAt) {
   return {
     configVersion: 1, sourceRevision: 1, nextRank: 1, playlistAddAt,
     baselineAt: null, baselineStatus: 'awaiting',
+    baselineMode: null, acceptedListingIds: null, acceptedProfileId: null, pendingReview: null,
     seenVideoIds: [], jobs: {}, quotaEvents: [], lastSuccessAt: null, cookieProfileIds: null,
   };
 }
@@ -39,11 +41,16 @@ export function addSeenIds(watcher, ids) {
   return true;
 }
 
-export function resetBaseline(watcher) {
+export function resetBaseline(watcher, { futureOnly = true, now = Date.now() } = {}) {
   watcher.sourceRevision++;
   watcher.configVersion++;
   watcher.baselineStatus = 'awaiting';
   watcher.baselineAt = null;
+  watcher.baselineMode = futureOnly ? 'future' : null;
+  watcher.revisionStartedAt = now;
+  watcher.acceptedListingIds = null;
+  watcher.acceptedProfileId = null;
+  watcher.pendingReview = null;
   watcher.seeded = false;
   watcher.seenVideoIds = [];
   watcher.lastStatus = 'never';
@@ -128,6 +135,21 @@ function migrateWatcher(watcher, playlistAddAt, legacyCap) {
   return state;
 }
 
+function needsDiscoveryMetadata(watcher) {
+  return !Object.hasOwn(watcher, 'revisionStartedAt') || !Object.hasOwn(watcher, 'acceptedListingIds');
+}
+
+function addDiscoveryMetadata(watcher) {
+  if (!needsDiscoveryMetadata(watcher)) return watcher;
+  return {
+    revisionStartedAt: watcher.createdAt ?? null,
+    requestedSourceUrl: watcher.sourceUrl,
+    sourceIdentity: sourceIdentity(watcher.type, watcher.sourceUrl),
+    baselineMode: null, acceptedListingIds: null, acceptedProfileId: null, pendingReview: null,
+    ...watcher,
+  };
+}
+
 export function createWatcherRepository({ path, playlistAddAt, legacyCap }) {
   const repository = createJsonRepository({
     path, version: 2, defaults: () => ({ schemaVersion: 2, watchers: [] }),
@@ -136,9 +158,11 @@ export function createWatcherRepository({ path, playlistAddAt, legacyCap }) {
   });
 
   function upgrade(store) {
-    if (store.schemaVersion === 2) return store;
-    store.watchers = store.watchers.map(watcher => migrateWatcher(watcher, playlistAddAt, legacyCap));
-    store.schemaVersion = 2;
+    if (store.schemaVersion !== 2) {
+      store.watchers = store.watchers.map(watcher => migrateWatcher(watcher, playlistAddAt, legacyCap));
+      store.schemaVersion = 2;
+    }
+    store.watchers = store.watchers.map(addDiscoveryMetadata);
     return store;
   }
 
@@ -151,7 +175,9 @@ export function createWatcherRepository({ path, playlistAddAt, legacyCap }) {
     prepare() {
       repository.prepare();
       const existing = repository.readExisting();
-      if (existing && existing.schemaVersion !== 2) repository.replace(upgrade(existing));
+      if (existing && (existing.schemaVersion !== 2 || existing.watchers.some(needsDiscoveryMetadata))) {
+        repository.replace(upgrade(existing));
+      }
     },
     mutate,
     mutateWatcher(id, change) {

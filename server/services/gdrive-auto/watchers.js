@@ -20,10 +20,10 @@ import {
   addSeenIds, createWatcherRepository, findWatcherJob, initialWatcherState, recordWatcherSuccess, resetBaseline,
 } from '../watchers/repository.js';
 import { AUDIO_LANGUAGES } from '../downloader.js';
-import { normalizeSourceUrl } from '../bastyon/watchers.js';
+import { normalizeSourceUrl, CHANNEL_VIDEO_TABS, sourceIdentity } from '../watchers/listing.js';
 import { sanitizeDriveFolderName } from './helpers.js';
 
-export { normalizeSourceUrl };
+export { normalizeSourceUrl, CHANNEL_VIDEO_TABS };
 
 const WATCHERS_PATH = join(DATA_DIR, 'gdrive-watchers.json');
 
@@ -50,8 +50,6 @@ export const QUALITIES = ['best', '1080', '720', '480', '360', 'worst'];
 export const WATCHER_TYPES = ['channel', 'playlist'];
 export const INITIAL_MODES = ['latest', 'future'];
 
-/** Stable per-tab video listings (a bare channel URL reads the unstable home tab). */
-export const CHANNEL_VIDEO_TABS = ['videos', 'shorts', 'streams', 'live'];
 export const POLL_GUARD = { minHistory: 20, minRatio: 0.5 };
 
 const LEGACY_SEEN_CAP = 12000;
@@ -212,7 +210,7 @@ export function toSummary(w) {
     type: w.type,
     name: w.name,
     folderName: w.folderName || sanitizeDriveFolderName(w.name),
-    sourceUrl: w.sourceUrl,
+    sourceUrl: w.requestedSourceUrl || w.sourceUrl,
     format: w.format,
     quality: w.quality,
     audioLanguage: w.audioLanguage,
@@ -268,6 +266,9 @@ export function createWatcher(data) {
     name: clean.name,
     folderName: clean.folderName,
     sourceUrl: clean.sourceUrl,
+    requestedSourceUrl: String(data.sourceUrl).trim(),
+    sourceIdentity: sourceIdentity(clean.type, clean.sourceUrl),
+    revisionStartedAt: now,
     format: clean.format || WATCHER_DEFAULTS.format,
     quality: clean.quality || WATCHER_DEFAULTS.quality,
     audioLanguage: clean.audioLanguage || WATCHER_DEFAULTS.audioLanguage,
@@ -302,15 +303,17 @@ export function updateWatcher(id, patch, { operator = true } = {}) {
       data.sourceUrl ??= watcher.sourceUrl;
     }
     const clean = validateWatcherInput(data, { partial: true });
-    const previousSource = normalizeSourceUrl(watcher.type, watcher.sourceUrl);
-    if (clean.sourceUrl !== undefined && (clean.type !== watcher.type || clean.sourceUrl !== previousSource)) {
-      resetBaseline(watcher);
+    const identity = clean.sourceUrl === undefined ? watcher.sourceIdentity : sourceIdentity(clean.type, clean.sourceUrl);
+    if (identity !== watcher.sourceIdentity) {
+      resetBaseline(watcher, { futureOnly: false });
+      watcher.sourceIdentity = identity;
     } else if (operator) {
       watcher.configVersion++;
     }
     if (clean.folderName && isFolderNameTaken(clean.folderName, id)) {
       throw new WatcherValidationError(`A watcher already uses the folder "${clean.folderName}". Pick a unique name.`);
     }
+    if (operator && patch.sourceUrl !== undefined) watcher.requestedSourceUrl = String(patch.sourceUrl).trim();
     Object.assign(watcher, clean);
   });
 }

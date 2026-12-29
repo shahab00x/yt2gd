@@ -46,6 +46,16 @@ test('legacy watcher history migrates once, preserves receipts and holds capped 
   assert.equal(drive.driveFolderId, 'folder-fixture');
   assert.equal(drive.baselineStatus, 'ready');
 
+  const equivalent = gdrive.updateWatcher(drive.id, { sourceUrl: 'https://m.youtube.com/playlist?list=PLfixture&si=auxiliary' });
+  assert.equal(equivalent.sourceRevision, 1);
+  assert.equal(equivalent.configVersion, 2);
+  assert.deepEqual(equivalent.seenVideoIds, ['drive_old']);
+  assert.equal(equivalent.requestedSourceUrl, 'https://m.youtube.com/playlist?list=PLfixture&si=auxiliary');
+  const changed = gdrive.updateWatcher(drive.id, { sourceUrl: 'https://youtube.com/playlist?list=PLnew' });
+  assert.equal(changed.sourceRevision, 2);
+  assert.equal(changed.seenVideoIds.length, 0);
+  assert.equal(gdrive.findJob(drive.id, 'drive_old', 1).fileId, 'fixture-drive-id');
+
   const input = Array.from({ length: 10001 }, (_, index) => `fresh_${index}`);
   const startedAt = performance.now();
   const updated = bastyon.mutateWatcher(watcher.id, record => {
