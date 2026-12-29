@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 
 const DATA_DIR = mkdtempSync(join(tmpdir(), 'yt2gd-gdrive-auto-'));
 process.env.GDRIVE_AUTO_DATA_DIR = DATA_DIR;
+process.env.YT2GD_RUNTIME_ROOT = DATA_DIR;
 
 const watchers = await import('./watchers.js');
 const { runWatcherCheck } = await import('./scheduler.js');
@@ -61,6 +62,7 @@ const E = 'eeeeeeeeeee';
 
 function makeDeps({
   entries,
+  reason = 'schedule',
   filteredLiveIds = [],
   existingFiles = [],
   uploadImpl = null,
@@ -73,6 +75,7 @@ function makeDeps({
   let fileCounter = 0;
 
   const deps = {
+    reason,
     fetchListing: async () => ({ entries, filteredLiveIds }),
     fetchDate: async (url, options) => {
       calls.dates.push({ url, options });
@@ -168,7 +171,7 @@ test('normal check uploads only the newest keepFiles unseen videos and marks the
   for (const id of [A, B, C, D, E]) assert.ok(afterW.seenVideoIds.includes(id));
 });
 
-test('existing Drive files suppress re-downloads; the new upload is protected from pruning', async () => {
+test('a manual replacement uploads without pruning a mixed folder', async () => {
   const w = makeWatcher({ keepFiles: 2 });
   watchers.markSeeded(w.id, []);
   const existingFiles = [
@@ -178,11 +181,13 @@ test('existing Drive files suppress re-downloads; the new upload is protected fr
       mimeType: 'video/mp4',
       createdTime: '2026-01-01T00:00:00Z',
     },
+    { id: 'foreign-pdf', name: 'Notes.pdf', mimeType: 'application/pdf' },
+    { id: 'unrelated-video', name: 'Family.mp4', mimeType: 'video/mp4' },
   ];
   const { deps, calls } = makeDeps({
     entries: [entry(A, 300), entry(B, 200)],
     existingFiles,
-    pruneImpl: () => ({ deleted: 1, kept: 2, errors: [] }),
+    reason: 'manual',
   });
 
   const result = await runWatcherCheck(w.id, deps);
@@ -191,9 +196,9 @@ test('existing Drive files suppress re-downloads; the new upload is protected fr
   assert.equal(result.uploaded.length, 1);
   assert.equal(calls.downloads.length, 1);
   assert.equal(calls.downloads[0].url, `https://www.youtube.com/watch?v=${B}`);
-  assert.equal(result.pruned, 1);
-  const pruneCall = calls.prunes.find((p) => p.options.protectedFileIds);
-  assert.deepEqual(pruneCall.options.protectedFileIds, ['uploaded-file-1']);
+  assert.equal(result.pruned, 0);
+  assert.equal(calls.prunes.length, 0);
+  assert.equal(watchers.getWatcher(w.id).driveFileCount, existingFiles.length + 1);
   assert.equal(calls.uploads.length, 1);
 });
 
@@ -301,7 +306,7 @@ test('an over-full folder is not pruned when the new upload fails (quota safety)
   assert.equal(calls.prunes.length, 0, 'old files must survive a failed upload');
 });
 
-test('an idle check still prunes an over-full watcher Drive folder', async () => {
+test('an idle check leaves an over-full watcher Drive folder intact', async () => {
   const w = makeWatcher({ keepFiles: 2 });
   watchers.markSeeded(w.id, [A]);
   watchers.setDriveFolder(w.id, { id: 'folder-1', name: 'test', webViewLink: 'https://drive.example/folder-1' });
@@ -320,9 +325,53 @@ test('an idle check still prunes an over-full watcher Drive folder', async () =>
   const result = await runWatcherCheck(w.id, deps);
 
   assert.equal(result.uploaded.length, 0);
-  assert.equal(result.pruned, 2);
+  assert.equal(result.pruned, 0);
   assert.equal(calls.downloads.length, 0);
-  assert.equal(calls.prunes.length, 1);
-  assert.equal(calls.prunes[0].keepFiles, 2);
-  assert.equal(watchers.getWatcher(w.id).driveFileCount, 2);
+  assert.equal(calls.prunes.length, 0);
+  assert.equal(watchers.getWatcher(w.id).driveFileCount, 4);
+});
+
+test('an already-present candidate does not trigger Drive retention', async () => {
+  const w = makeWatcher({ keepFiles: 1 });
+  watchers.markSeeded(w.id, []);
+  const { deps, calls } = makeDeps({
+    entries: [entry(A, 100)],
+    existingFiles: [
+      { id: 'media', name: `${A} - original.mp4`, mimeType: 'video/mp4' },
+      { id: 'outside', name: 'Budget.pdf', mimeType: 'application/pdf' },
+    ],
+  });
+  const result = await runWatcherCheck(w.id, deps);
+  assert.equal(result.skippedExisting, 1);
+  assert.equal(result.pruned, 0);
+  assert.equal(calls.prunes.length, 0);
+  assert.equal(calls.uploads.length, 0);
+});
+
+test('a keep-count PUT saves the setting without contacting Drive', async () => {
+  const { default: router } = await import('../../routes/gdrive-watchers.js');
+  const w = makeWatcher({ keepFiles: 5 });
+  watchers.setDriveFolder(w.id, { id: 'fixture-bound-folder', name: w.folderName });
+  watchers.updateDriveFileCount(w.id, 6);
+
+  const response = await new Promise((resolve, reject) => {
+    const req = {
+      method: 'PUT',
+      url: `/${w.id}`,
+      headers: {},
+      body: { keepFiles: 1 },
+      session: { user: { username: 'fixture' } },
+    };
+    const res = {
+      statusCode: 200,
+      status(code) { this.statusCode = code; return this; },
+      json(body) { resolve({ status: this.statusCode, body }); },
+    };
+    router.handle(req, res, err => reject(err || new Error('Route did not respond')));
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.warning, '');
+  assert.equal(response.body.watcher.keepFiles, 1);
+  assert.equal(watchers.getWatcher(w.id).driveFileCount, 6);
 });

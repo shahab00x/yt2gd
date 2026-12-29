@@ -7,9 +7,8 @@ import { work } from '../deployment/drain.js';
  * - Serial per watcher (in-flight guard) and serial within a scheduler tick.
  * - Stable sources (bare channels self-heal to the /videos tab).
  * - No duplicates: seen ids + deterministic `<videoId> - title.ext` Drive names.
- * - Newest-N backlog rule: only the newest `keepFiles` unseen videos are worth
- *   uploading; older ones would be pruned immediately and are marked seen.
- * - Retention: after each upload the folder is pruned to `keepFiles` files.
+ * - The newest `keepFiles` unseen videos are considered per check.
+ * - Automatic retention is suspended pending Drive ownership verification.
  * - Live/upcoming streams are skipped; finished VODs upload normally.
  * - Drive credentials/folder failures are recorded on the watcher and retried
  *   on the next check; no upload is attempted until the folder is ready.
@@ -34,7 +33,6 @@ import {
   ensureAutoUploadFolder,
   listDriveFolderFiles,
   uploadFileToDriveFolder,
-  pruneDriveFolder,
 } from '../gdrive.js';
 
 const TICK_MS = 60 * 1000;
@@ -127,7 +125,6 @@ export async function runWatcherCheck(watcherId, {
   ensureFolder = ensureAutoUploadFolder,
   listFolderFiles = listDriveFolderFiles,
   uploadFile = uploadFileToDriveFolder,
-  pruneFolder = pruneDriveFolder,
 } = {}) {
   if (activeRuns.has(watcherId)) {
     const err = new Error('A check for this watcher is already running. Try again in a moment.');
@@ -145,7 +142,7 @@ export async function runWatcherCheck(watcherId, {
 
   activeRuns.add(watcherId);
   const abortController = new AbortController();
-  const deps = { getDrive, ensureFolder, listFolderFiles, uploadFile, pruneFolder, downloadVideo, fetchDate };
+  const deps = { getDrive, ensureFolder, listFolderFiles, uploadFile, downloadVideo, fetchDate };
 
   try {
     // 1. Self-heal bare channel URLs to the stable /videos tab.
@@ -209,8 +206,7 @@ export async function runWatcherCheck(watcherId, {
       return await runFirstCheck(watcherId, watcher, trackedEntries, filteredLiveIds, deps, result, abortController.signal);
     }
 
-    // 5. Diff + newest-first. Only the newest `keepFiles` videos can survive
-    //    retention, so older unseen videos are marked seen without downloading.
+    // 5. Preserve the existing per-check backlog limit during retention suspension.
     const fresh = diffNewEntries(trackedEntries, new Set(watcher.seenVideoIds || []));
     result.new = fresh.length;
     if (!fresh.length) {
@@ -223,7 +219,7 @@ export async function runWatcherCheck(watcherId, {
     if (backlog.length) {
       watchers.markSeen(watcherId, backlog.map((e) => e.videoId));
       result.skippedBacklog = backlog.length;
-      console.log(`[GDrive Auto] Watcher "${watcher.name}": skipping ${backlog.length} older unseen video(s) — only the newest ${watcher.keepFiles} can be retained.`);
+      console.log(`[GDrive Auto] Watcher "${watcher.name}": skipping ${backlog.length} older unseen video(s) — upload selection is limited to ${watcher.keepFiles} per check.`);
     }
 
     // 6. Creation-date cutoff for channels only (playlists are curator-defined).
@@ -248,7 +244,7 @@ export async function runWatcherCheck(watcherId, {
       }
     }
 
-    // 7. Download + upload + prune.
+    // 7. Download and upload.
     if (eligible.length) {
       const proc = await processEntries(watcherId, watcher, eligible, deps, result, abortController.signal);
       finishCheck(watcherId, result, proc.setupError);
@@ -291,7 +287,7 @@ async function runFirstCheck(watcherId, watcher, entries, filteredLiveIds, deps,
 }
 
 /**
- * Ensure the Drive folder, enforce retention, then download/upload each entry.
+ * Ensure the Drive folder, then download and upload each entry.
  * Returns { setupError } when Drive itself is not ready (no downloads happen).
  */
 async function processEntries(watcherId, watcher, entries, deps, result, abortSignal) {
@@ -312,18 +308,6 @@ async function processEntries(watcherId, watcher, entries, deps, result, abortSi
   try {
     existingFiles = await deps.listFolderFiles(drive, folder.id);
     watchers.updateDriveFileCount(watcherId, countFolderFiles(existingFiles));
-
-    // Idle housekeeping only: when there is nothing new to upload, enforce the
-    // retention count. When candidates exist, pruning happens AFTER a successful
-    // upload so a quota/upload failure never deletes old files first.
-    if (!entries.length && countFolderFiles(existingFiles) > watcher.keepFiles) {
-      const pruned = await deps.pruneFolder(drive, folder.id, watcher.keepFiles);
-      result.pruned += pruned.deleted;
-      if (pruned.errors?.length) {
-        result.warnings.push(`${pruned.errors.length} old file(s) could not be deleted from Drive.`);
-      }
-      watchers.updateDriveFileCount(watcherId, pruned.kept);
-    }
   } catch (e) {
     return { setupError: `Google Drive folder check failed: ${e.message}` };
   }
@@ -331,7 +315,8 @@ async function processEntries(watcherId, watcher, entries, deps, result, abortSi
   const existingVideoIds = new Set(
     folderFiles(existingFiles).map((f) => videoIdFromDriveFileName(f.name)).filter(Boolean),
   );
-  const cookiesPath = resolveCookiesPath();
+  const cookiesPath = entries.length ? resolveCookiesPath() : null;
+  let fileCount = countFolderFiles(existingFiles);
 
   for (const entry of entries) {
     const current = watchers.getWatcher(watcherId);
@@ -364,21 +349,8 @@ async function processEntries(watcherId, watcher, entries, deps, result, abortSi
       const file = await deps.uploadFile(drive, meta.filePath, folder.id, remoteName, null, abortSignal);
       existingVideoIds.add(entry.videoId);
 
-      let warning = '';
-      try {
-        const pruned = await deps.pruneFolder(drive, folder.id, current.keepFiles, {
-          protectedFileIds: [file.id],
-        });
-        result.pruned += pruned.deleted;
-        watchers.updateDriveFileCount(watcherId, pruned.kept);
-        if (pruned.errors?.length) {
-          warning = `${pruned.errors.length} old file(s) could not be deleted from Drive.`;
-          result.warnings.push(warning);
-        }
-      } catch (pruneErr) {
-        warning = `Uploaded, but folder pruning failed: ${pruneErr.message}`;
-        result.warnings.push(warning);
-      }
+      watchers.updateDriveFileCount(watcherId, ++fileCount);
+      const warning = '';
 
       const fileSize = existsSync(meta.filePath) ? statSync(meta.filePath).size : 0;
       watchers.logUpload(watcherId, {
@@ -406,22 +378,6 @@ async function processEntries(watcherId, watcher, entries, deps, result, abortSi
       try {
         rmSync(tempDir, { recursive: true, force: true });
       } catch { /* best effort */ }
-    }
-  }
-
-  // If every candidate was already on Drive, no upload-triggered prune ran.
-  // Enforce retention now (but still never prune when downloads/uploads failed).
-  if (entries.length && result.uploaded.length === 0 && result.failed.length === 0
-      && countFolderFiles(existingFiles) > watcher.keepFiles) {
-    try {
-      const pruned = await deps.pruneFolder(drive, folder.id, watcher.keepFiles);
-      result.pruned += pruned.deleted;
-      watchers.updateDriveFileCount(watcherId, pruned.kept);
-      if (pruned.errors?.length) {
-        result.warnings.push(`${pruned.errors.length} old file(s) could not be deleted from Drive.`);
-      }
-    } catch (pruneErr) {
-      result.warnings.push(`Folder pruning failed: ${pruneErr.message}`);
     }
   }
 

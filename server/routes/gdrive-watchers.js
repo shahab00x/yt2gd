@@ -11,7 +11,6 @@ import * as watchers from '../services/gdrive-auto/watchers.js';
 import { runWatcherCheck } from '../services/gdrive-auto/scheduler.js';
 import {
   getDriveClient,
-  pruneDriveFolder,
   renameDriveFolder,
 } from '../services/gdrive.js';
 
@@ -115,22 +114,6 @@ router.put('/:id', trackWork(async (req, res) => {
 
     const updated = watchers.updateWatcher(existing.id, body);
     if (!updated) return res.status(404).json({ error: 'Watcher not found.' });
-
-    // Reducing the keep count should take effect immediately when possible.
-    if (body.keepFiles !== undefined && updated?.driveFolderId) {
-      try {
-        const drive = getDriveClient();
-        const pruned = await pruneDriveFolder(drive, updated.driveFolderId, updated.keepFiles);
-        watchers.updateDriveFileCount(updated.id, pruned.kept);
-        if (pruned.errors?.length) {
-          const pruneWarning = `${pruned.errors.length} old file(s) could not be deleted from Drive.`;
-          warning = warning ? `${warning} ${pruneWarning}` : pruneWarning;
-        }
-      } catch (err) {
-        const pruneWarning = `Settings saved, but Drive pruning failed: ${err.message}`;
-        warning = warning ? `${warning} ${pruneWarning}` : pruneWarning;
-      }
-    }
 
     res.json({ success: true, watcher: watchers.toSummary(updated), renamed, warning });
   } catch (err) {

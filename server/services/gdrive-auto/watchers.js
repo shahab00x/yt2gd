@@ -10,8 +10,8 @@ import { DRIVE_DATA_DIR as DATA_DIR } from '../runtime-paths.js';
  * also carry the video-id prefix, so a crash between upload and mark-seen
  * cannot cause a duplicate.
  *
- * Retention: each watcher keeps only the newest `keepFiles` files in its
- * dedicated Drive folder. Pruning is performed by the scheduler/route.
+ * While retention is suspended, `keepFiles` limits the number of new items
+ * selected per check. The stored Drive file count describes the folder.
  */
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'node:fs';
@@ -407,7 +407,7 @@ export function setDriveFolder(id, folder) {
   return watcher;
 }
 
-/** Persist the number of files currently retained in the Drive folder. */
+/** Persist the number of files observed in the Drive folder. */
 export function updateDriveFileCount(id, count) {
   const store = loadWatchers();
   const watcher = store.watchers.find((w) => w.id === id);

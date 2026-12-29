@@ -171,9 +171,9 @@ export function renderGdriveAuto(username, onNavigate) {
               <input id="watcher-interval" class="form-control" type="number" min="5" max="1440" value="15" />
             </div>
             <div class="form-group">
-              <label for="watcher-keep">Keep files (1–50)</label>
+              <label for="watcher-keep">Upload selection limit (1–50)</label>
               <input id="watcher-keep" class="form-control" type="number" min="1" max="50" value="3" />
-              <p class="hint" style="margin:4px 0 0;">After each new upload the oldest files beyond this count are deleted from the watcher's Drive folder.</p>
+              <p class="hint" style="margin:4px 0 0;">Automatic Drive retention is suspended. Uploads continue and existing files stay in Drive.</p>
             </div>
             <div class="form-group" style="grid-column: 1 / -1;">
               <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
@@ -183,7 +183,7 @@ export function renderGdriveAuto(username, onNavigate) {
               <p class="hint" style="margin:4px 0 0;">Unchecked: remember existing videos and upload only videos that appear after the watcher is created. Applies on the first check and after "Reset history".</p>
             </div>
           </div>
-          <p class="hint">Newest-first backlog: if more videos appeared than <strong>keep files</strong>, only the newest <strong>keep files</strong> are downloaded — older ones would be pruned immediately anyway.</p>
+          <p class="hint">When more videos appear than the upload selection limit, the watcher selects the newest videos up to that limit.</p>
           <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:12px;">
             <button id="watcher-save-btn" class="btn btn-primary">💾 Save Watcher</button>
             <button id="watcher-cancel-btn" class="btn btn-ghost" style="display:none;">Cancel</button>
@@ -196,7 +196,7 @@ export function renderGdriveAuto(username, onNavigate) {
           <ul style="color:var(--text-secondary); font-size:0.9rem; line-height:1.7; margin:0; padding-left:20px;">
             <li>Every minute the server checks watchers whose interval has elapsed (one at a time).</li>
             <li>Videos are stored in <strong>yt2gd / auto-uploaded / &lt;watcher-name&gt;</strong> on Google Drive — not in the normal date folders.</li>
-            <li>Only the newest <strong>keep files</strong> remain in the folder; older files are permanently deleted after a successful upload.</li>
+            <li>Drive retention is suspended until the application can verify file ownership.</li>
             <li>Uploaded file names start with the YouTube video id, so a restart cannot upload the same video twice.</li>
             <li>Renaming a watcher renames its Drive folder but never deletes its files. Deleting a watcher leaves the folder untouched.</li>
             <li>No vault is involved: checks run automatically as soon as the server and Google Drive are configured.</li>
@@ -289,7 +289,7 @@ export function renderGdriveAuto(username, onNavigate) {
         </div>
         <div class="file-meta">📁 ${folderLabel}</div>
         <div class="file-meta">
-          🎞 ${esc(w.quality)} ${esc(w.format)} · 🔊 ${esc(w.audioLanguage)} · 🔁 every ${esc(w.checkIntervalMinutes)} min · 📦 keep ${esc(w.keepFiles)} · 🗂 ${esc(w.driveFileCount ?? 0)} file(s) on Drive
+          🎞 ${esc(w.quality)} ${esc(w.format)} · 🔊 ${esc(w.audioLanguage)} · 🔁 every ${esc(w.checkIntervalMinutes)} min · 📦 selection limit ${esc(w.keepFiles)} · 🗂 ${esc(w.driveFileCount ?? 0)} file(s) in the Drive folder
         </div>
         <div class="file-meta">
           🕒 checked ${esc(timeAgo(w.lastCheckAt))} · 📤 ${esc(w.uploadsCount || 0)} upload(s)${w.lastUploadAt ? ` · last ${esc(timeAgo(w.lastUploadAt))}` : ''} · 📦 ${esc(w.seenCount || 0)} video(s) remembered
@@ -369,7 +369,6 @@ export function renderGdriveAuto(username, onNavigate) {
           if (r.skippedExisting) parts.push(`${r.skippedExisting} already on Drive`);
           if (r.skippedByDate) parts.push(`${r.skippedByDate} old (before creation)`);
           if (r.skippedBacklog) parts.push(`${r.skippedBacklog} older backlog skipped`);
-          if (r.pruned) parts.push(`${r.pruned} old file(s) deleted`);
           const warning = r.warnings?.length ? ` ⚠️ ${r.warnings[0]}` : '';
           alert(`✅ Checked ${r.checked || 0} video(s): ${parts.join(', ')}.${warning}`);
         }

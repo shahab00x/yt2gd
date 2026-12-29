@@ -9,9 +9,10 @@ import assert from 'node:assert/strict';
 import {
   ensureAutoUploadFolder,
   listDriveFolderFiles,
-  pruneDriveFolder,
   renameDriveFolder,
 } from '../gdrive.js';
+
+import * as driveService from '../gdrive.js';
 
 const folder = (id, name) => ({
   id,
@@ -83,34 +84,9 @@ test('listDriveFolderFiles follows pagination and escapes the parent id', async 
   assert.equal(calls[0].pageSize, 1000);
 });
 
-test('pruneDriveFolder deletes the oldest files and never the protected upload', async () => {
-  const files = [
-    mediaFile('oldest', '2026-01-01T00:00:00Z'),
-    mediaFile('older', '2026-01-02T00:00:00Z'),
-    mediaFile('newer', '2026-01-03T00:00:00Z'),
-    mediaFile('newest', '2026-01-04T00:00:00Z'),
-  ];
-  const deleted = [];
-  const drive = {
-    files: {
-      list: async () => ({ data: { files } }),
-      delete: async ({ fileId }) => {
-        deleted.push(fileId);
-        return { data: {} };
-      },
-    },
-  };
-
-  const result = await pruneDriveFolder(drive, 'folder', 2, {
-    protectedFileIds: ['oldest'],
-  });
-
-  // Newest two stay; oldest would be next but is protected, so only "older"
-  // is eligible for deletion.
-  assert.deepEqual(deleted, ['older']);
-  assert.equal(result.deleted, 1);
-  assert.equal(result.kept, 3);
-  assert.deepEqual(result.errors, []);
+test('the Drive service exposes no permanent deletion or pruning operation', () => {
+  assert.equal(driveService.deleteDriveFile, undefined);
+  assert.equal(driveService.pruneDriveFolder, undefined);
 });
 
 test('renameDriveFolder sanitizes the new folder name', async () => {

@@ -5,11 +5,9 @@ import { basename, join, sep, relative } from 'path';
 import { loadSettings } from './settings.js';
 import progressStream from 'progress-stream';
 import {
-  countFolderFiles,
   escapeDriveQueryValue,
   sanitizeDriveFileName,
   sanitizeDriveFolderName,
-  selectFilesToDelete,
 } from './gdrive-auto/helpers.js';
 
 /**
@@ -215,40 +213,6 @@ export async function renameDriveFolder(drive, folderId, newName) {
     fields: 'id, name, webViewLink',
   });
   return res.data;
-}
-
-/** Permanently delete a Drive file by id (used by retention pruning). */
-export async function deleteDriveFile(drive, fileId) {
-  await withRetry(() => drive.files.delete({ fileId }));
-}
-
-/**
- * Enforce the watcher's keep count. Lists the folder, deletes the oldest
- * excess files, and returns { kept, deleted, errors, files }.
- */
-export async function pruneDriveFolder(drive, folderId, keepFiles, { protectedFileIds = [] } = {}) {
-  const files = await listDriveFolderFiles(drive, folderId);
-  const toDelete = selectFilesToDelete(files, keepFiles, { protectedFileIds });
-  const errors = [];
-  let deleted = 0;
-
-  for (const file of toDelete) {
-    try {
-      await deleteDriveFile(drive, file.id);
-      deleted += 1;
-      console.log(`🗑️ Auto-upload retention deleted "${file.name}" (${file.id})`);
-    } catch (err) {
-      console.error(`❌ Failed to delete old auto-upload "${file.name}":`, err.message);
-      errors.push({ fileId: file.id, name: file.name, error: err.message });
-    }
-  }
-
-  return {
-    kept: Math.max(0, countFolderFiles(files) - deleted),
-    deleted,
-    errors,
-    files,
-  };
 }
 
 /**
