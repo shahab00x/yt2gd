@@ -3,7 +3,7 @@ import { fetchSourceListing } from '../bastyon/monitor.js';
 import { planDiscovery } from './discovery.js';
 import { sourceIdentity } from './listing.js';
 import { assignDiscoveryRanks, classifyDelivery } from './ordering.js';
-import { resetBaseline } from './repository.js';
+import { findWatcherJob, resetBaseline } from './repository.js';
 import { WatcherRunError } from './runner.js';
 
 const TTL = 5 * 60_000;
@@ -24,6 +24,41 @@ function digest(value) {
 export function applyAcceptedDiscovery(watcher, discovery, ranked) {
   Object.assign(watcher, discovery.fields, { seenVideoIds: discovery.seenVideoIds, nextRank: ranked.nextRank });
   for (const job of ranked.jobs) watcher.jobs[job.id] = job;
+}
+
+function bastyonDeliveryPreview(watcher, discovery, ranked, change, now) {
+  const jobs = [...Object.values(watcher.jobs), ...ranked.jobs];
+  const eligibleJobs = jobs.filter(job => job.destinationId === watcher.accountId);
+  const { ready, lookups, deferred, excluded, waitingForQuota } = classifyDelivery(watcher, eligibleJobs, { now });
+  const upcomingByVideo = new Set();
+  const entries = new Map(discovery.listing.entries.map(entry => [entry.videoId, entry]));
+  const excludedIds = new Set(excluded.map(job => job.videoId));
+  const known = new Set(watcher.seenVideoIds);
+  const upcoming = [
+    ...ready.map(job => ({ job, reason: 'eligible' })),
+    ...lookups.map(job => ({ job, reason: 'check_date' })),
+    ...deferred.map(job => ({ job, reason: 'retry_wait' })),
+    ...waitingForQuota.map(job => ({ job, reason: 'quota' })),
+  ].sort((a, b) => a.job.rank - b.job.rank).map(({ job, reason }) => {
+    upcomingByVideo.add(job.videoId);
+    return { videoId: job.videoId, title: job.title || entries.get(job.videoId)?.title || job.videoId, reason };
+  });
+  const ignored = discovery.listing.listingIds.filter(id => !upcomingByVideo.has(id)).map(videoId => {
+    const job = findWatcherJob(watcher, videoId);
+    const entry = entries.get(videoId);
+    let reason;
+    if (job?.phase === 'succeeded') reason = 'published';
+    else if (excludedIds.has(videoId) || job?.phase === 'excluded') reason = 'before_start';
+    else if (job && job.destinationId !== watcher.accountId) reason = 'destination_changed';
+    else if (job?.phase === 'review') reason = 'job_review';
+    else if (job) reason = job.phase;
+    else if (known.has(videoId)) reason = 'already_seen';
+    else if (!entry) reason = 'live';
+    else if (change.decision === 'reseed' || !watcher.seeded) reason = 'baseline';
+    else reason = 'already_seen';
+    return { videoId, title: entry?.title || job?.title || videoId, reason };
+  });
+  return { ignored, upcoming, reviewReason: discovery.reviewReason ?? null };
 }
 
 export function createWatcherPreviews(watchers, kind, defaults = {}) {
@@ -64,7 +99,7 @@ export function createWatcherPreviews(watchers, kind, defaults = {}) {
 
   async function plan(req, watcher, change) {
     const { fetchListing = fetchSourceListing, previewRetention = async () => [], now = Date.now } = dependencies(req);
-    let listing, discovery, ranked;
+    let listing, discovery, ranked, deliveryPreview;
     const items = [];
     if (change.action !== 'edit' || change.sourceChanged) {
       const next = structuredClone(watcher);
@@ -73,11 +108,12 @@ export function createWatcherPreviews(watchers, kind, defaults = {}) {
         Object.assign(next, change.clean);
       }
       listing = await fetchListing(next.sourceUrl, { readOnly: true, cookiePolicy: { ids: next.cookieProfileIds } });
+      const plannedAt = now();
       discovery = planDiscovery(next, listing, {
-        confirm: change.decision || 'accept', now: now(), profileId: listing.profileId ?? null, profileVersion: listing.profileVersion ?? null,
+        confirm: change.decision || 'accept', now: plannedAt, profileId: listing.profileId ?? null, profileVersion: listing.profileVersion ?? null,
       });
-      ranked = assignDiscoveryRanks(next, discovery, now());
-      const classification = classifyDelivery(next, ranked.jobs, { now: now(), kind });
+      ranked = assignDiscoveryRanks(next, discovery, plannedAt);
+      const classification = classifyDelivery(next, ranked.jobs, { now: plannedAt, kind });
       const entries = new Map(discovery.listing.entries.map(entry => [entry.videoId, entry]));
       const byVideo = jobs => new Set(jobs.map(job => job.videoId));
       const ready = byVideo(classification.ready);
@@ -93,6 +129,9 @@ export function createWatcherPreviews(watchers, kind, defaults = {}) {
         else if (change.action === 'reset' || change.sourceChanged || !watcher.seeded) items.push({ ...item, action: 'seed', reason: 'baseline' });
         else items.push({ ...item, action: 'skip', reason: known.has(videoId) ? 'already_seen' : 'live' });
       }
+      if (kind === 'bastyon' && change.action === 'check') {
+        deliveryPreview = bastyonDeliveryPreview(next, discovery, ranked, change, plannedAt);
+      }
     }
 
     const affectedFiles = change.keepReduced
@@ -103,14 +142,17 @@ export function createWatcherPreviews(watchers, kind, defaults = {}) {
       : [];
     const counts = { seed: 0, queue: 0, defer: 0, exclude: 0, skip: 0, trash: affectedFiles.length };
     for (const item of items) counts[item.action]++;
-    return { items, counts, affectedFiles, listing, discovery, ranked };
+    return { items, counts, affectedFiles, listing, discovery, ranked, deliveryPreview };
   }
 
   function fingerprint(watcher, change, planned) {
+    const withoutTitles = items => items.map(({ title, ...item }) => item);
+    const delivery = planned.deliveryPreview;
     return digest({
       watcherId: watcher.id, configVersion: watcher.configVersion, sourceRevision: watcher.sourceRevision,
       change, profileId: planned.listing?.profileId ?? null, profileVersion: planned.listing?.profileVersion ?? null, counts: planned.counts,
-      items: planned.items.map(({ title, ...item }) => item), fileIds: planned.affectedFiles.map(file => file.id),
+      items: withoutTitles(planned.items), fileIds: planned.affectedFiles.map(file => file.id),
+      ...(delivery && { delivery: { ...delivery, ignored: withoutTitles(delivery.ignored), upcoming: withoutTitles(delivery.upcoming) } }),
     });
   }
 
@@ -138,6 +180,7 @@ export function createWatcherPreviews(watchers, kind, defaults = {}) {
       return {
         configVersion: watcher.configVersion, counts: planned.counts, items: planned.items,
         affectedFiles: planned.affectedFiles, confirmationToken, expiresAt,
+        ...(planned.deliveryPreview && { deliveryPreview: planned.deliveryPreview }),
       };
     },
     async verify(req, watcher, change, required) {

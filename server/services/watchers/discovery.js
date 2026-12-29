@@ -39,7 +39,7 @@ export function planDiscovery(watcher, input, { now = Date.now(), profileId = nu
   if (baseline || reseed) for (const id of listing.listingIds) known.add(id);
   else for (const entry of discovered) known.add(entry.videoId);
   return {
-    status: 'accepted', listing, candidates, latest,
+    status: 'accepted', listing, candidates, latest, reviewReason: reason,
     seenVideoIds: [...known],
     fields: {
       baselineStatus: 'ready', baselineAt: baseline || reseed ? now : watcher.baselineAt ?? null,
