@@ -182,7 +182,7 @@ export function createTempJobs({
     }
     return result;
   }
-  return { create, get, mark, take, retain, openArtifact, list, recover, sweep };
+  return { create, get, mark, take, retain, openArtifact, list, recover, sweep, validate: () => repo.read() };
 }
 
 export const tempJobs = createTempJobs();

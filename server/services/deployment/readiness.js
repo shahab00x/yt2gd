@@ -1,6 +1,8 @@
+import { validateBinaryPins } from '../binary-updater.js';
+import { tempJobs } from '../temp-jobs.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compatible, fullHash } from './journal.js';
+import { compatible, fullHash, releaseEligible } from './journal.js';
 import { CODE_ROOT } from '../runtime-paths.js';
 import { loadSettings } from '../settings.js';
 import { getTransfers } from '../store.js';
@@ -10,22 +12,24 @@ import { listDrafts } from '../bastyon/drafts.js';
 import { listWatchers as listBastyonWatchers } from '../bastyon/watchers.js';
 import { listWatchers as listDriveWatchers } from '../gdrive-auto/watchers.js';
 
-export function validateStartup() {
-  const dist = join(CODE_ROOT, 'client/dist');
+export function validateStartup({ codeRoot = CODE_ROOT } = {}) {
+  const dist = join(codeRoot, 'client/dist');
   const html = readFileSync(join(dist, 'index.html'), 'utf8');
   const paths = [...html.matchAll(/(?:src|href)="\/(assets\/[\w.-]+)"/g)];
   if (!paths.some(([, path]) => path.endsWith('.js'))) throw new Error('Browser assets are missing.');
   for (const [, path] of paths) readFileSync(join(dist, path));
 
   loadSettings();
+  validateBinaryPins();
+  tempJobs.validate();
   getTransfers();
   loadStore();
   listDrafts();
   listBastyonWatchers({ summaries: false });
   listDriveWatchers({ summaries: false });
 
-  const manifest = JSON.parse(readFileSync(join(CODE_ROOT, 'server/services/deployment/contract.json'), 'utf8'));
-  if (!compatible(manifest)) throw new Error('The release launcher or storage format is incompatible.');
+  const manifest = JSON.parse(readFileSync(join(codeRoot, 'server/services/deployment/contract.json'), 'utf8'));
+  if (!releaseEligible(manifest)) throw new Error('The release launcher, storage or delivery format is incompatible.');
 }
 
 export function installedRevision() {

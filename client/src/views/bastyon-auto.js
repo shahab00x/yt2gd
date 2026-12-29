@@ -227,13 +227,15 @@ export function renderBastyonAuto(username, onNavigate) {
             <li>Channel watchers additionally skip anything published before creation (per-video date check). Playlist watchers have no date rule: anything you add uploads.</li>
             <li>Suspiciously thin polls (throttled/truncated listings) abort the check instead of uploading, and per-video publish dates backstop the creation-date rule.</li>
             <li>Channels: currently-live and upcoming streams are skipped; finished livestreams upload like normal videos. A stream that is still live when checked is retried on later checks.</li>
-            <li>Failures after a successful download stay as <strong>failed drafts in Bastyon Uploader → Drafts</strong> where you can retry manually — details appear under the watcher.</li>
+            <li>Use <strong>Delivery jobs</strong> to review a receipt or retry a safe step. Saved drafts are editable in Bastyon Uploader before broadcast.</li>
             <li>While the vault is <strong>locked</strong> (e.g. after a server restart) checks are paused — unlock it in Bastyon Uploader to resume. Nothing uploads twice.</li>
           </ul>
         </div>
       </main>
     </div>
   `;
+
+  const watcherList = app.querySelector('#watchers-list-container');
 
   // ---------------- Navigation ----------------
   fillOptions(document.getElementById('watcher-audio'), AUDIO_TRACKS, 'original');
@@ -260,6 +262,7 @@ export function renderBastyonAuto(username, onNavigate) {
   async function loadWatchers() {
     try {
       const data = await api.bastyon.watchers.list();
+      if (!watcherList.isConnected) return;
       state.watchers = data.watchers || [];
       renderWatchersList();
     } catch (e) { console.error('Failed to load watchers:', e); }
@@ -268,6 +271,7 @@ export function renderBastyonAuto(username, onNavigate) {
   async function loadAccounts() {
     try {
       const data = await api.bastyon.getAccounts();
+      if (!watcherList.isConnected) return;
       state.accounts = data.accounts || [];
       const sel = document.getElementById('watcher-account');
       if (sel && !state.editingId) fillAccountOptions(sel);
@@ -278,6 +282,7 @@ export function renderBastyonAuto(username, onNavigate) {
   async function loadVault() {
     try {
       const data = await api.bastyon.vaultStatus();
+      if (!watcherList.isConnected) return;
       state.unlocked = !!data.unlocked;
       renderVaultBanner();
     } catch (e) { console.error('Failed to load vault status:', e); }
@@ -299,7 +304,7 @@ export function renderBastyonAuto(username, onNavigate) {
   }
 
   function renderWatchersList() {
-    const container = document.getElementById('watchers-list-container');
+    const container = watcherList;
     document.getElementById('watchers-count').textContent = `${state.watchers.length} watcher${state.watchers.length === 1 ? '' : 's'}`;
     if (!state.watchers.length) {
       container.innerHTML = '<p class="hint" style="padding:12px 0;">No watchers yet — add one below to start auto-uploading.</p>';

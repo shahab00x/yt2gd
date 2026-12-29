@@ -42,7 +42,11 @@ export function createStage({ repo, home, run, makeDirectory = mkdtemp }) {
         '--import', disableNetwork, 'server/app.js', '--deployment-probe',
       ], {
         cwd: candidate,
-        env: { ...buildEnv, YT2GD_INSTALL_ROOT: data, YT2GD_RUNTIME_ROOT: data },
+        env: {
+          ...buildEnv, YT2GD_INSTALL_ROOT: data, YT2GD_RUNTIME_ROOT: data,
+          NODE_ENV: 'production', APP_ORIGINS: 'https://probe.invalid',
+          SESSION_SECRET: 'disposable-probe-only', ASTRA_WORKERS_PAUSED: '1',
+        },
         timeout: 60_000,
       });
       await writeFile(join(candidate, '.yt2gd-release.json'), JSON.stringify({ hash, contract }), { flag: 'wx', mode: 0o600 });
@@ -67,7 +71,7 @@ export async function snapshotState(home, id, paths, copy = cp) {
       if (err.code === 'ENOENT') continue;
       throw err;
     }
-    await copy(location, join(backup, name), { recursive: true, dereference: true, errorOnExist: true, force: false });
+    await copy(location, join(backup, name), { recursive: true, dereference: false, verbatimSymlinks: true, errorOnExist: true, force: false });
   }
   await writeFile(join(backup, 'complete'), '', { flag: 'wx', mode: 0o600 });
 }

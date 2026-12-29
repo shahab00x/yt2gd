@@ -87,13 +87,25 @@ function sweepVersions(settings = loadSettings()) {
   }
 }
 
+function privateProfileFile(path) {
+  const stat = lstatSync(path);
+  return stat.isFile() && stat.size <= MAX_COOKIE_BYTES &&
+    (process.platform === 'win32' || !(stat.mode & 0o077)) && realpathSync(root) === root;
+}
+
+function availableProfile(profile) {
+  try { return privateProfileFile(versionPath(profile)); } catch { return false; }
+}
+
 function publicProfile(profile, index) {
   const { id, name, status = 'untested', lastSuccessAt = null, cooldownUntil = null, errorCode = null } = profile;
   return { id, name, order: index, status, lastSuccessAt, cooldownUntil, errorCode };
 }
 
 export function listProfiles(settings = loadSettings()) {
-  return profilesOf(settings).map(publicProfile);
+  return profilesOf(settings).map((profile, index) => publicProfile(availableProfile(profile) ? profile : {
+    ...profile, status: 'unavailable', errorCode: 'COOKIES_UNAVAILABLE', cooldownUntil: null,
+  }, index));
 }
 
 function cleanName(name, list, id) {
@@ -183,8 +195,7 @@ export function leaseProfile(id) {
   const source = versionPath(profile);
   const path = join(leaseRoot, `${process.pid}.${randomUUID()}.txt`);
   try {
-    const file = lstatSync(source);
-    if (!file.isFile() || file.size > MAX_COOKIE_BYTES) throw unavailable();
+    if (!privateProfileFile(source)) throw unavailable();
     privateWrite(path, validateText(readFileSync(source)));
   } catch {
     throw unavailable();

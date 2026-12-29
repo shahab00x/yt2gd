@@ -7,7 +7,7 @@ import { retryDueDrafts } from './services/bastyon/publisher.js';
 import { startWatcherScheduler } from './services/bastyon/scheduler.js';
 import { startGdriveWatcherScheduler } from './services/gdrive-auto/scheduler.js';
 
-import { INSTALL_ROOT, DATA_DIR, DRIVE_DATA_DIR, LEGACY_SETTINGS_PATH, DEPLOYMENT_HOME } from './services/runtime-paths.js';
+import { INSTALL_ROOT, DEPLOYMENT_HOME } from './services/runtime-paths.js';
 import { migrateLegacySettings } from './services/settings.js';
 import { prepareTransfers, recoverTransfers } from './services/store.js';
 import { prepareAccounts } from './services/bastyon/accounts.js';
@@ -17,7 +17,8 @@ import { prepareWatchers as prepareDriveWatchers } from './services/gdrive-auto/
 import { createDeployment } from './services/deployment/deployment.js';
 import { openJournal } from './services/deployment/journal.js';
 import { createRunner, DeploymentError } from './services/deployment/runner.js';
-import { createStage, snapshotState } from './services/deployment/staging.js';
+import { createStage } from './services/deployment/staging.js';
+import { snapshotRuntime } from './services/deployment/runtime-backup.js';
 import { createActivation } from './services/deployment/activation.js';
 import { work } from './services/deployment/drain.js';
 import { installedRevision, validateStartup } from './services/deployment/readiness.js';
@@ -32,10 +33,7 @@ let binaryUpdating = false;
 const stage = createStage({ repo: INSTALL_ROOT, home: DEPLOYMENT_HOME, run });
 const activate = createActivation({
   work,
-  snapshot: () => snapshotState(DEPLOYMENT_HOME, journal.read().operation.id, {
-    data: DATA_DIR, 'settings.json': LEGACY_SETTINGS_PATH,
-    ...(DRIVE_DATA_DIR === DATA_DIR ? {} : { 'drive-data': DRIVE_DATA_DIR }),
-  }),
+  snapshot: () => snapshotRuntime(DEPLOYMENT_HOME, journal.read().operation.id),
   restart: () => new Promise((resolve, reject) => {
     if (!process.connected) return reject(new Error('The PM2 launcher is disconnected.'));
     process.send({ type: 'restart', id: journal.read().operation.id }, err => err ? reject(err) : resolve());

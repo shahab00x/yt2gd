@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { compatible, fullHash, terminal } from './journal.js';
+import { releaseEligible, fullHash, terminal } from './journal.js';
 import { DeploymentError } from './runner.js';
 
 export function canDeploy(username, users, allowlist = process.env.YT2GD_DEPLOY_USERS) {
@@ -46,7 +46,7 @@ export function createDeployment({ repo, journal, run, managed, stage, activate,
   async function eligible(hash) {
     if (!fullHash.test(hash)) return false;
     try {
-      return compatible(JSON.parse(await git('show', `${hash}:server/services/deployment/contract.json`)));
+      return releaseEligible(JSON.parse(await git('show', `${hash}:server/services/deployment/contract.json`)));
     } catch {
       return false;
     }
@@ -60,7 +60,7 @@ export function createDeployment({ repo, journal, run, managed, stage, activate,
       const [hash, shortHash, subject, date] = fields.slice(i, i + 4);
       const isActive = hash === activeHash;
       const reason = isActive ? 'This release is active.'
-        : !await eligible(hash) ? 'This release has no compatible launcher and storage contract.'
+        : !await eligible(hash) ? 'This release has no compatible launcher, storage and delivery contract.'
         : !permitted ? 'Deployment permission or a PM2-managed installation is required.' : '';
       rows.push({ hash, shortHash, subject, date, isActive, canRollback: !reason, reason });
     }

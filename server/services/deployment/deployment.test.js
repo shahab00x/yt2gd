@@ -28,6 +28,9 @@ function fixture(t) {
   git('config', 'user.email', 'test@example.invalid');
   const hashes = [];
   for (let i = 0; i < 7; i++) {
+    if (i === 2) writeFileSync(join(repo, 'server/services/deployment/contract.json'), JSON.stringify({
+      launcher: contract.launcher, storage: contract.storage,
+    }));
     if (i === 3) writeFileSync(join(repo, 'server/services/deployment/contract.json'), JSON.stringify(contract));
     writeFileSync(join(repo, 'local.txt'), String(i));
     git('add', '.');
@@ -212,6 +215,9 @@ test('staging uses two lockfiles, disallows probe networking, and keeps dirty fi
     assert.throws(() => net.createServer().listen(0));
     assert.throws(() => writeFileSync(new URL('./should-not-write', import.meta.url), 'no'));
     assert.ok(process.argv.includes('--deployment-probe'));
+    assert.equal(process.env.NODE_ENV, 'production');
+    assert.equal(process.env.APP_ORIGINS, 'https://probe.invalid');
+    assert.equal(process.env.ASTRA_WORKERS_PAUSED, '1');
   `);
   f.git('add', 'server/app.js', 'package-lock.json', 'client/package-lock.json');
   f.git('commit', '-m', 'Staging fixture');

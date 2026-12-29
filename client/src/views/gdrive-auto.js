@@ -209,6 +209,8 @@ export function renderGdriveAuto(username, onNavigate) {
     </div>
   `;
 
+  const watcherList = app.querySelector('#watchers-list-container');
+
   // ---------------- Navigation ----------------
   fillOptions(document.getElementById('watcher-audio'), AUDIO_TRACKS, 'original');
   const direction = document.getElementById('watcher-direction');
@@ -234,6 +236,7 @@ export function renderGdriveAuto(username, onNavigate) {
   async function loadWatchers() {
     try {
       const data = await api.gdriveAuto.watchers.list();
+      if (!watcherList.isConnected) return;
       state.watchers = data.watchers || [];
       renderWatchersList();
     } catch (e) { console.error('Failed to load Drive watchers:', e); }
@@ -242,6 +245,7 @@ export function renderGdriveAuto(username, onNavigate) {
   async function loadDriveSettings() {
     try {
       const s = await api.getSettings();
+      if (!watcherList.isConnected) return;
       state.driveConfigured = !!(s.clientId && s.clientSecret && s.hasRefreshToken);
       renderDriveBanner();
     } catch (e) { console.error('Failed to load Drive settings:', e); }
@@ -266,7 +270,7 @@ export function renderGdriveAuto(username, onNavigate) {
   }
 
   function renderWatchersList() {
-    const container = document.getElementById('watchers-list-container');
+    const container = watcherList;
     if (!container) return;
     const countEl = document.getElementById('watchers-count');
     if (countEl) countEl.textContent = `${state.watchers.length} watcher${state.watchers.length === 1 ? '' : 's'}`;

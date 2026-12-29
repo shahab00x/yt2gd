@@ -93,6 +93,9 @@ export async function publishDraftById(draftId, {
   abortSignal = null, onEvent = null, watcherJobId = null, beforeWrite = () => {},
   checkpoint, services = {},
 } = {}) {
+  if (workersPaused()) {
+    throw new PublicationError('WORKERS_PAUSED', 'Publishing is paused during runtime inspection.', 503);
+  }
   const ops = { ...defaults, ...services };
   const emit = (event, data) => {
     try { onEvent?.(event, { draftId, ...data }); } catch { /* reporting cannot fail a delivery */ }

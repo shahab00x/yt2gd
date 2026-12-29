@@ -128,6 +128,19 @@ async function withUpdateLock(directory, action) {
   }
 }
 
+export function withBinarySnapshotLock(action, directory = BIN_DIR) {
+  return withUpdateLock(directory, () => action(join(directory, lockName)));
+}
+
+export function validateBinaryPins(manifest = pins) {
+  if (!versionPattern.test(manifest.version) || !['unix', 'win32-x64', 'win32-arm64'].every(key => {
+    const asset = manifest.assets[key];
+    return asset && /^[\w.-]+$/.test(asset.name) && /^[a-f0-9]{64}$/.test(asset.sha256);
+  })) {
+    throw new BinaryUpdateError('BINARY_PIN_INVALID', 'The yt-dlp release pins are invalid.');
+  }
+}
+
 async function activate(binary, previous, pending, backup, { replace, directory, platform }) {
   const working = await statFile(binary);
   if (working) {

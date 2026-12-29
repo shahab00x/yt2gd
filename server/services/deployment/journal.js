@@ -11,6 +11,10 @@ export function compatible(value) {
   return value?.launcher === contract.launcher && value?.storage === contract.storage;
 }
 
+export function releaseEligible(value) {
+  return compatible(value) && value.delivery === contract.delivery;
+}
+
 export function openJournal(home) {
   const file = join(home, 'state.json');
   function requirePrivateHome() {

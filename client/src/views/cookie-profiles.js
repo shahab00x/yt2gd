@@ -14,6 +14,7 @@ function move(list, from, to) {
 }
 
 function statusText(profile) {
+  if (profile.status === 'unavailable') return 'Cookie file unavailable. Replace it to use this profile.';
   if (profile.cooldownUntil > Date.now()) return 'Cooling down until ' + new Date(profile.cooldownUntil).toLocaleTimeString();
   if (profile.status === 'unverified') return 'Public sample accessible. Session unverified.';
   if (profile.lastSuccessAt) return 'Last successful use ' + new Date(profile.lastSuccessAt).toLocaleString();
