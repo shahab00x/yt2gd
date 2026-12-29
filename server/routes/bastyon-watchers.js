@@ -1,3 +1,4 @@
+import { registerWatcherJobRoutes } from './watcher-jobs.js';
 import { applyAcceptedDiscovery, createWatcherPreviews } from '../services/watchers/preview.js';
 import { WatcherRunError } from '../services/watchers/runner.js';
 import { StoreUnavailableError } from '../services/json-repository.js';
@@ -11,7 +12,7 @@ import { Router } from 'express';
 import { requireAuth } from './auth.js';
 import * as watchers from '../services/bastyon/watchers.js';
 import { getAccountById } from '../services/bastyon/accounts.js';
-import { runWatcherCheck } from '../services/bastyon/scheduler.js';
+import { runWatcherCheck, withBastyonWatcherLock } from '../services/bastyon/scheduler.js';
 import { composePost, PostCompositionError, validatePostOptions } from '../services/bastyon/composition.js';
 
 const router = Router();
@@ -165,5 +166,7 @@ router.post('/:id/reset', trackWork(async (req, res) => {
     toError(res, err);
   }
 }));
+
+registerWatcherJobRoutes(router, { store: watchers, kind: 'bastyon', lock: withBastyonWatcherLock, toError });
 
 export default router;

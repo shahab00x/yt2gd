@@ -110,6 +110,9 @@ export const api = {
     updateDraft: (id, data) => request('PUT', `/bastyon/drafts/${id}`, data),
     deleteDraft: (id) => request('DELETE', `/bastyon/drafts/${id}`),
     publishDraft: (id) => request('POST', `/bastyon/drafts/${id}/publish`),
+    draftDelivery: id => request('GET', `/bastyon/drafts/${id}/delivery`),
+    draftRetry: (id, data) => request('POST', `/bastyon/drafts/${id}/retry`, data),
+    draftResolve: (id, data) => request('POST', `/bastyon/drafts/${id}/resolve`, data),
 
     getStorage: () => request('GET', '/bastyon/storage'),
     clearStaging: () => request('POST', '/bastyon/staging/clear'),
@@ -126,6 +129,9 @@ export const api = {
     watchers: {
       list: () => request('GET', '/bastyon/watchers'),
       get: (id) => request('GET', `/bastyon/watchers/${id}`),
+      jobs: (id, cursor) => request('GET', `/bastyon/watchers/${id}/jobs${cursor ? '?cursor=' + encodeURIComponent(cursor) : ''}`),
+      retryJob: (id, jobId, data) => request('POST', `/bastyon/watchers/${id}/jobs/${encodeURIComponent(jobId)}/retry`, data),
+      resolveJob: (id, jobId, data) => request('POST', `/bastyon/watchers/${id}/jobs/${encodeURIComponent(jobId)}/resolve`, data),
       create: (data) => request('POST', '/bastyon/watchers', data),
       update: (id, data) => request('PUT', `/bastyon/watchers/${id}`, data),
       remove: (id) => request('DELETE', `/bastyon/watchers/${id}`),
@@ -143,6 +149,9 @@ export const api = {
     watchers: {
       list: () => request('GET', '/gdrive/watchers'),
       get: (id) => request('GET', `/gdrive/watchers/${id}`),
+      jobs: (id, cursor) => request('GET', `/gdrive/watchers/${id}/jobs${cursor ? '?cursor=' + encodeURIComponent(cursor) : ''}`),
+      retryJob: (id, jobId, data) => request('POST', `/gdrive/watchers/${id}/jobs/${encodeURIComponent(jobId)}/retry`, data),
+      resolveJob: (id, jobId, data) => request('POST', `/gdrive/watchers/${id}/jobs/${encodeURIComponent(jobId)}/resolve`, data),
       create: (data) => request('POST', '/gdrive/watchers', data),
       update: (id, data) => request('PUT', `/gdrive/watchers/${id}`, data),
       remove: (id) => request('DELETE', `/gdrive/watchers/${id}`),

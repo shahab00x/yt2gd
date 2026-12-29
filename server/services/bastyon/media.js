@@ -99,7 +99,7 @@ export async function probePeertubeHosts(hosts, concurrency = PROBE_CONCURRENCY)
 }
 
 export class MediaUploadError extends Error {}
-class MediaConnectionError extends MediaUploadError {}
+export class MediaConnectionError extends MediaUploadError {}
 
 export function validMediaUrl(value) {
   return typeof value === 'string' && /^peertube:\/\/[a-zA-Z0-9.-]+(?::[0-9]+)?\/[a-zA-Z0-9_-]+$/.test(value) &&

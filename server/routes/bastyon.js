@@ -1,3 +1,6 @@
+import { checkJobVersion, jobSummary, resolution, retryJob } from '../services/watchers/recovery.js';
+import { repairDraftCleanup } from '../services/watchers/repair.js';
+import { WatcherRunError } from '../services/watchers/runner.js';
 import { redactTransportText } from '../services/transport-text.js';
 import { StoreUnavailableError } from '../services/json-repository.js';
 import { trackWork } from '../services/deployment/drain.js';
@@ -15,7 +18,7 @@ import { downloadWithMetadata, filterCookies } from '../services/downloader.js';
 import * as vault from '../services/bastyon/vault.js';
 import * as accounts from '../services/bastyon/accounts.js';
 import * as drafts from '../services/bastyon/drafts.js';
-import { publishDraftById } from '../services/bastyon/publisher.js';
+import { isPublishing, publishDraftById } from '../services/bastyon/publisher.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -303,6 +306,50 @@ router.delete('/drafts/:id', (req, res) => {
   const removed = drafts.deleteDraft(req.params.id);
   res.json({ success: removed, message: removed ? 'Draft deleted.' : 'Draft not found.' });
 });
+
+function manualState(draft) {
+  return draft.delivery || {
+    phase: draft.status === 'publishing' ? 'review' : draft.status === 'published' ? 'succeeded' : 'staged',
+    reviewFrom: draft.status === 'publishing' ? 'legacy' : null,
+  };
+}
+
+router.get('/drafts/:id/delivery', (req, res) => {
+  const draft = drafts.getDraft(req.params.id);
+  if (!draft) return res.status(404).json({ error: 'Draft not found.' });
+  res.json({ job: jobSummary(draft.jobId ? drafts.draftDelivery(draft) || { phase: 'review' } : manualState(draft)),
+    watcherId: draft.watcherId, jobId: draft.jobId });
+});
+
+for (const action of ['retry', 'resolve']) {
+  router.post(`/drafts/:id/${action}`, trackWork((req, res) => {
+    const draft = drafts.getDraft(req.params.id);
+    if (!draft) return res.status(404).json({ error: 'Draft not found.' });
+    if (draft.jobId || isPublishing(draft.id)) {
+      return res.status(409).json({ error: 'Use the watcher job or wait for the current publication to finish.' });
+    }
+    try {
+      const state = manualState(draft);
+      const input = req.body || {};
+      checkJobVersion(state, input);
+      if (action === 'retry' && state.phase === 'succeeded' && state.cleanupPending) {
+        return res.json({ job: jobSummary(repairDraftCleanup(draft).delivery) });
+      }
+      const patch = action === 'retry' ? retryJob(state) : resolution(state, input, 'bastyon');
+      let updated = drafts.updateDraft(draft.id, {
+        status: patch.phase === 'succeeded' ? 'published' : patch.phase === 'cancelled' ? 'failed' : 'draft',
+        ...(patch.txid ? { txid: patch.txid, fileSize: 0 } : {}),
+        error: '',
+        delivery: { ...state, ...patch, cleanupPending: patch.phase === 'succeeded', updatedAt: Date.now() },
+      });
+      if (patch.phase === 'succeeded') updated = repairDraftCleanup(updated);
+      return res.json({ job: jobSummary(updated.delivery) });
+    } catch (error) {
+      if (!(error instanceof WatcherRunError)) throw error;
+      return res.status(error.statusCode).json({ code: error.code, error: error.message });
+    }
+  }));
+}
 
 // ---------------------------------------------------------------------------
 // Publish (SSE progress)

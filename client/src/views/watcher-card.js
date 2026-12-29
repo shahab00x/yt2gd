@@ -51,6 +51,7 @@ export function watcherCard(watcher, { checking, details, onAction, extraActions
     check: checking ? '⏳ Checking…' : '🔍 Check now',
     toggle: watcher.enabled ? '⏸ Disable' : '▶ Enable',
     edit: '✏️ Edit',
+    jobs: 'Delivery jobs',
     ...extraActions,
     reset: '⟲ Reset baseline',
     delete: '🗑 Delete',

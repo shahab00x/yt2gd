@@ -63,6 +63,9 @@ export function updateDraft(id, patch) {
   return repository.mutate(store => {
     const draft = store.drafts.find(record => record.id === id);
     if (!draft) return false;
+    if (patch.delivery) {
+      patch = { ...patch, delivery: { ...patch.delivery, version: (draft.delivery?.version ?? 1) + 1 } };
+    }
     return Object.assign(draft, patch, { updatedAt: Date.now() });
   }) || null;
 }

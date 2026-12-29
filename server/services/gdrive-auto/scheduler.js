@@ -10,6 +10,8 @@ import { classifyDriveFolder } from './ownership.js';
 import { driveJobProperties, reconcileDriveJob } from './identity.js';
 import { getDriveClient, ensureAutoUploadFolder, readPinnedDriveFolder, listDriveFolderFiles, readDriveFile, trashDriveFile, uploadFileToDriveFolder } from '../gdrive.js';
 import * as watchers from './watchers.js';
+import { retryTransition, classifyDownloadFailure } from '../watchers/recovery.js';
+import { repairWatcherCleanup } from '../watchers/repair.js';
 
 const run = createWatcherRunner(watchers, 'drive');
 export const withDriveWatcherLock = run.withLock;
@@ -80,11 +82,12 @@ export function runWatcherCheck(id, {
       const outcome = reconcileDriveJob(listing, job);
       if (outcome.status === 'matched') {
         const file = outcome.file;
-        complete(job, { fileId: file.id, fileName: file.name, title: job.title, size: Number(file.size || job.fileSize) || 0 });
+        complete(job, { fileId: file.id, fileName: file.name, title: job.title, size: Number(file.size || job.fileSize) || 0,
+          cleanupPending: Boolean(job.localDir) });
         return true;
       }
       storeJob(job.id, {
-        phase: 'review', errorCode: outcome.status === 'conflict' ? 'DRIVE_RECEIPT_CONFLICT' : 'DRIVE_UPLOAD_UNKNOWN',
+        phase: 'review', reviewFrom: 'uploading', errorCode: outcome.status === 'conflict' ? 'DRIVE_RECEIPT_CONFLICT' : 'DRIVE_UPLOAD_UNKNOWN',
       }, { receipt: true });
       return false;
     }
@@ -148,7 +151,7 @@ export function runWatcherCheck(id, {
       let dispatched = false;
       let keepFile = false;
       try {
-        storeJob(job.id, { phase: 'downloading', destinationId: folder.id, configVersion: current.configVersion });
+        storeJob(job.id, { phase: 'downloading', destinationId: folder.id, configVersion: current.configVersion, localDir: directory, folderParentId: folder.parentId || current.driveFolderParentId });
         const meta = await downloadVideo(job.url, {
           format: current.format, quality: current.quality, audioLanguage: current.audioLanguage,
           cookiesPath, abortSignal: signal, outputDir: directory,
@@ -160,7 +163,7 @@ export function runWatcherCheck(id, {
         dispatched = true;
         const file = await uploadFile(drive, meta.filePath, folder.id, name, null, signal, { beforeWrite: check, appProperties: driveJobProperties(job) });
         if (!file?.id) throw new Error('Drive did not return a file ID.');
-        complete(job, { fileId: file.id, fileName: name, title: meta.title, size });
+        complete(job, { fileId: file.id, fileName: name, title: meta.title, size, cleanupPending: true });
         watchers.mutateWatcher(id, active => {
           if (active.driveFolderId === folder.id) active.driveFileCount++;
           else return false;
@@ -171,7 +174,7 @@ export function runWatcherCheck(id, {
           throw err;
         }
         if (err.code === 'WATCHER_STALE') {
-          storeJob(job.id, { phase: dispatched ? 'review' : 'pending', errorCode: dispatched ? 'DESTINATION_CHANGED' : null }, { receipt: true });
+          storeJob(job.id, { phase: dispatched ? 'review' : 'pending', reviewFrom: dispatched ? 'uploading' : null, errorCode: dispatched ? 'DESTINATION_CHANGED' : null }, { receipt: true });
           throw err;
         }
         const quotaRejected = err.message === 'GOOGLE_DRIVE_QUOTA_EXCEEDED';
@@ -184,17 +187,21 @@ export function runWatcherCheck(id, {
           }
           if (!latest || !reconcile(job, latest)) {
             const code = watchers.findJob(id, job.videoId, job.sourceRevision)?.errorCode || 'DRIVE_UPLOAD_UNKNOWN';
-            fail(job, err, { phase: 'review', errorCode: code });
+            fail(job, err, { phase: 'review', reviewFrom: 'uploading', errorCode: code });
             keepFile = true;
           }
         } else {
-          fail(job, err, { phase: 'retry_wait', nextAttemptAt: now() + 60_000,
-            errorCode: quotaRejected ? 'DRIVE_QUOTA_EXCEEDED' : 'DOWNLOAD_FAILED' });
+          const code = quotaRejected ? 'DRIVE_QUOTA_EXCEEDED' : classifyDownloadFailure(err, signal);
+          fail(job, err, retryTransition(job, code, 'pending', { now: now(), serverDelayMs: err.retryAfterMs || 0 }));
         }
         if (quotaRejected) break;
       } finally {
         if (!keepFile) {
-          try { rmSync(directory, { recursive: true, force: true }); } catch { /* Retain upload outcome. */ }
+          const completed = watchers.findJob(id, job.videoId, job.sourceRevision);
+          if (completed?.phase === 'succeeded') repairWatcherCleanup(watchers, id, completed);
+          else {
+            try { rmSync(directory, { recursive: true, force: true }); } catch { /* Retain upload outcome. */ }
+          }
         }
       }
     }

@@ -1,5 +1,7 @@
 /** One publication path for standalone drafts and watcher jobs. */
 
+import { work } from '../deployment/drain.js';
+import { workersPaused } from '../watchers/runner.js';
 import { StoreUnavailableError } from '../json-repository.js';
 import { existsSync, writeFileSync } from 'node:fs';
 import { unlink } from 'node:fs/promises';
@@ -11,12 +13,13 @@ import { buildDraftPayload } from './composition.js';
 import { buildAndSignPostTransaction, selectUtxos, InsufficientFundsError } from './transaction.js';
 import { DEFAULT_FEE, DUST_THRESHOLD } from './constants.js';
 import { BastyonRpcClient, NodeConnectionError } from './rpc.js';
-import { uploadVideo, validMediaUrl } from './media.js';
+import { uploadVideo, validMediaUrl, MediaConnectionError } from './media.js';
 import { trimVideo, isFfmpegAvailable } from './trim.js';
 import { transcodeVideo, probeVideo, needsTranscode, isFfprobeAvailable } from './transcode.js';
 import * as vault from './vault.js';
 import * as accounts from './accounts.js';
 import * as drafts from './drafts.js';
+import { retryTransition } from '../watchers/recovery.js';
 
 const publishingNow = new Set();
 const publishingAccounts = new Set();
@@ -79,6 +82,7 @@ function checkpointError(error, state, abortSignal) {
   }
   if (abortSignal?.aborted) return new PublicationError('PUBLISH_CANCELLED', 'Publishing was cancelled.', 400);
   if (error instanceof InsufficientFundsError) return new PublicationError('INSUFFICIENT_FUNDS', 'The account needs confirmed funds to publish.', 400);
+  if (error instanceof MediaConnectionError) return new PublicationError('MEDIA_UNAVAILABLE', 'PeerTube authentication is unavailable. Try again later.', 503);
   if (error instanceof NodeConnectionError) return new PublicationError('FUNDING_UNAVAILABLE', 'Could not load confirmed funds. Try again when the node is reachable.', 503);
   if (error instanceof vault.VaultLockedError || error.statusCode) return error;
   return new PublicationError('PREPARATION_FAILED', 'Signing or media preparation failed. Review the draft before retrying.', 500);
@@ -106,6 +110,9 @@ export async function publishDraftById(draftId, {
   }
   if (ambiguousPhases.has(previous.phase) || ['review', 'cancelled', 'failed', 'excluded', 'superseded'].includes(previous.phase)) {
     throw new PublicationError('PUBLICATION_REVIEW', 'Review the saved publication state before retrying.');
+  }
+  if (previous.phase === 'retry_wait' && previous.nextAttemptAt > Date.now()) {
+    throw new PublicationError('RETRY_WAIT', 'The next safe retry is scheduled. Use the draft retry control to advance it.');
   }
   if (previous.mediaUrl && !validMediaUrl(previous.mediaUrl)) {
     throw new PublicationError('PUBLICATION_REVIEW', 'Review the saved PeerTube URL before retrying.');
@@ -246,10 +253,14 @@ export async function publishDraftById(draftId, {
     const failure = checkpointError(error, current, abortSignal);
     const uncertain = ambiguousPhases.has(current.phase);
     const locked = failure instanceof vault.VaultLockedError;
+    const retry = !checkpoint && !uncertain && !locked
+      ? retryTransition(current, failure.code, mediaUrl ? 'media_ready' : 'staged')
+      : null;
     checkpointSave({
       phase: uncertain ? 'review' : failure.code === 'PUBLISH_CANCELLED' ? 'cancelled' : current.phase,
       ...(uncertain ? { reviewFrom: current.phase } : {}),
       errorCode: locked ? null : failure.code,
+      ...(retry?.phase === 'retry_wait' ? retry : {}),
     }, { status: locked ? 'draft' : 'failed', error: locked ? '' : failure.message });
     await cleanup([trimmedPath, transcodedPath, thumbPath]);
     emit('error', { message: failure.message });
@@ -262,4 +273,22 @@ export async function publishDraftById(draftId, {
 
 export function isPublishing(draftId) {
   return publishingNow.has(draftId);
+}
+
+export async function retryDueDrafts({ now = Date.now(), publish = publishDraftById } = {}) {
+  if (workersPaused() || work.paused || !vault.isUnlocked()) return;
+  for (const draft of drafts.listDrafts()) {
+    if (draft.jobId || draft.delivery?.phase !== 'retry_wait' || draft.delivery.nextAttemptAt > now || isPublishing(draft.id)) continue;
+    if (workersPaused() || work.paused || !vault.isUnlocked()) return;
+    const leave = work.enter();
+    if (!leave) return;
+    try {
+      await publish(draft.id);
+    } catch (error) {
+      if (error instanceof StoreUnavailableError) throw error;
+      // Publication errors and the next safe retry are recorded by the publisher.
+    } finally {
+      leave();
+    }
+  }
 }

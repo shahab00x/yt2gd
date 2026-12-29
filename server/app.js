@@ -1,6 +1,7 @@
+import { repairDelivery } from './services/watchers/repair.js';
 import { mkdirSync } from 'node:fs';
 import { createApp } from './create-app.js';
-import { clearTmp } from './services/downloader.js';
+import { retryDueDrafts } from './services/bastyon/publisher.js';
 import { startWatcherScheduler } from './services/bastyon/scheduler.js';
 import { startGdriveWatcherScheduler } from './services/gdrive-auto/scheduler.js';
 
@@ -69,18 +70,36 @@ function prepareStore(prepare) {
   }
 }
 
-function startWorkers({ cleanTemporaryFiles = false } = {}) {
+async function startWorkers() {
   const settingsReady = prepareStore(migrateLegacySettings);
-  const transfersReady = prepareStore(prepareTransfers);
+  prepareStore(prepareTransfers);
   const accountsReady = prepareStore(prepareAccounts);
   const draftsReady = prepareStore(prepareDrafts);
   const bastyonWatchersReady = prepareStore(prepareBastyonWatchers);
   const driveWatchersReady = prepareStore(prepareDriveWatchers);
-  if (cleanTemporaryFiles && transfersReady) clearTmp();
   mkdirSync(TMP_DIR, { recursive: true });
+  let deliveryReady = draftsReady && (bastyonWatchersReady || driveWatchersReady);
+  if (deliveryReady && process.env.ASTRA_WORKERS_PAUSED !== '1') {
+    try {
+      await repairDelivery({}, { bastyonReady: bastyonWatchersReady, driveReady: driveWatchersReady });
+    } catch {
+      deliveryReady = false;
+      console.error('[Storage] Delivery repair is incomplete. Watcher scheduling remains paused.');
+    }
+  }
   work.resume();
-  if (settingsReady && accountsReady && draftsReady && bastyonWatchersReady) startWatcherScheduler();
-  if (settingsReady && driveWatchersReady) startGdriveWatcherScheduler();
+  if (deliveryReady && settingsReady && accountsReady && bastyonWatchersReady) {
+    startWatcherScheduler();
+    let retryRunning = false;
+    setInterval(async () => {
+      if (retryRunning) return;
+      retryRunning = true;
+      try { await retryDueDrafts(); }
+      catch { console.error('[Storage] Could not check standalone publication retries.'); }
+      finally { retryRunning = false; }
+    }, 60_000);
+  }
+  if (deliveryReady && settingsReady && driveWatchersReady) startGdriveWatcherScheduler();
 
   setInterval(() => {
     if (work.paused || deployment.busy() || binaryUpdating) return;
@@ -104,13 +123,13 @@ if (probe) {
   process.on('message', message => {
     if (message.type !== 'resume' || started) return;
     started = true;
-    startWorkers();
+    void startWorkers();
   });
   const server = app.listen(PORT, () => {
     process.send({ type: 'ready', hash, id: process.env.YT2GD_OPERATION_ID || undefined });
     console.log(`yt2gd server listening on port ${server.address().port}`);
   });
 } else {
-  startWorkers({ cleanTemporaryFiles: true });
+  await startWorkers();
   app.listen(PORT, () => console.log(`yt2gd server listening on port ${PORT}`));
 }

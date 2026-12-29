@@ -9,8 +9,10 @@ import * as watchers from './watchers.js';
 import { fetchSourceListing, fetchUploadDate } from './monitor.js';
 import { publishDraftById } from './publisher.js';
 import { composePost } from './composition.js';
+import { retryTransition, classifyDownloadFailure } from '../watchers/recovery.js';
 
 const run = createWatcherRunner(watchers, 'bastyon');
+export const withBastyonWatcherLock = run.withLock;
 
 export function runWatcherCheck(id, {
   fetchListing = fetchSourceListing,
@@ -119,16 +121,16 @@ export function runWatcherCheck(id, {
         if (['INVALID_POST_TEXT', 'PAYLOAD_TOO_LARGE'].includes(error.code) && draft?.filePath) {
           drafts.updateDraft(draft.id, { status: 'failed', error: error.message });
         }
-        if (publishing || error.code === 'INVALID_POST_TEXT') {
-          fail(job, error, {
-            phase: 'failed', resumePhase: saved?.mediaUrl ? 'media_ready' : 'staged',
-            draftId: draft?.id, errorCode: error.code || 'PUBLICATION_FAILED',
-          });
-          continue;
+        const code = publishing || error.code === 'INVALID_POST_TEXT'
+          ? error.code || 'PUBLICATION_FAILED' : classifyDownloadFailure(error, signal);
+        const patch = retryTransition(saved || job, code, saved?.mediaUrl ? 'media_ready' : publishing ? 'staged' : 'pending', {
+          now: now(), serverDelayMs: error.retryAfterMs || 0,
+        });
+        if (!publishing && code !== 'INVALID_POST_TEXT' && draft?.status === 'downloading') {
+          drafts.deleteDraft(draft.id);
+          draft = null;
         }
-        if (draft?.status === 'downloading') drafts.deleteDraft(draft.id);
-        fail(job, error, { phase: 'retry_wait', nextAttemptAt: now() + 60_000,
-          draftId: draft?.status === 'downloading' ? null : draft?.id, errorCode: 'DOWNLOAD_FAILED' });
+        fail(job, error, { ...patch, draftId: draft?.id ?? null });
       }
     }
   });

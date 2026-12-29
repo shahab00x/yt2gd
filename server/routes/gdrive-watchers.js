@@ -1,3 +1,4 @@
+import { registerWatcherJobRoutes } from './watcher-jobs.js';
 import { applyAcceptedDiscovery, createWatcherPreviews } from '../services/watchers/preview.js';
 import { WatcherRunError } from '../services/watchers/runner.js';
 import { StoreUnavailableError } from '../services/json-repository.js';
@@ -358,5 +359,11 @@ router.post('/:id/reset', trackWork(async (req, res) => {
     toError(res, err);
   }
 }));
+
+registerWatcherJobRoutes(router, { store: watchers, kind: 'drive', lock: withDriveWatcherLock, toError,
+  driveOperations: req => {
+    const operations = driveOperations(req);
+    return { connect: operations.connect, readFolder: operations.read, listFiles: operations.listFiles };
+  } });
 
 export default router;

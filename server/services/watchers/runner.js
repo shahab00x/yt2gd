@@ -3,7 +3,7 @@ import { redactTransportText } from '../transport-text.js';
 import { normalizeSourceUrl } from './listing.js';
 import { planDiscovery } from './discovery.js';
 import { assignDiscoveryRanks, classifyDelivery, validUploadDay } from './ordering.js';
-import { completeWatcherJob } from './repository.js';
+import { completeWatcherJob, transitionJob } from './repository.js';
 
 export class WatcherRunError extends Error {
   constructor(code, message, statusCode = 409) {
@@ -78,7 +78,7 @@ export function createWatcherRunner(watchers, kind) {
       const update = watcher => {
         const job = watcher.jobs[jobId];
         if (!job || (job.phase === 'cancelled' && ['pending', 'staged'].includes(patch.phase))) return false;
-        Object.assign(job, patch, { updatedAt: now() });
+        transitionJob(job, patch, now());
       };
       return receipt ? watchers.mutateWatcher(id, update) : mutate(update);
     }
@@ -148,7 +148,7 @@ export function createWatcherRunner(watchers, kind) {
       watchers.mutateWatcher(id, watcher => {
         const current = watcher.jobs[job.id];
         if (!current || current.phase === 'succeeded') return false;
-        Object.assign(current, fields, { updatedAt: now() });
+        transitionJob(current, fields, now());
         watcher.recentErrors.unshift({ videoId: job.videoId, error: message, at: now() });
       });
       result.failed.push({ videoId: job.videoId, title: job.title, error: message });

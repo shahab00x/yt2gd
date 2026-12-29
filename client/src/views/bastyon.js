@@ -1,3 +1,4 @@
+import { showDeliveryJobs } from './delivery-jobs.js';
 import { api } from '../api.js';
 import { diskUsage, element, fillOptions } from '../dom.js';
 
@@ -211,6 +212,7 @@ export function renderBastyon(username, onNavigate) {
           <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:8px;">
             <button id="save-draft-btn" class="btn btn-ghost">💾 Save Changes</button>
             <button id="publish-draft-btn" class="btn btn-primary">🚀 Publish to Bastyon</button>
+            <button id="draft-delivery-btn" class="btn btn-ghost">Delivery status</button>
             <button id="delete-draft-btn" class="btn btn-ghost" style="color:var(--error);">🗑 Delete Draft</button>
           </div>
 
@@ -515,6 +517,8 @@ export function renderBastyon(username, onNavigate) {
     card.style.display = 'block';
     document.getElementById('draft-title').value = draft.title || '';
     document.getElementById('draft-description').value = draft.description || '';
+    document.getElementById('publish-draft-btn').hidden = Boolean(draft.jobId);
+    document.getElementById('delete-draft-btn').hidden = Boolean(draft.jobId);
     document.getElementById('draft-message-hint').textContent = draft.jobId
       ? 'This is the saved watcher message, including any generated attribution. You can edit it before retrying.'
       : 'If this field is empty, the title becomes the post message.';
@@ -551,6 +555,30 @@ export function renderBastyon(username, onNavigate) {
     renderDraftsList();
     return updated.draft;
   }
+
+  document.getElementById('draft-delivery-btn').addEventListener('click', async () => {
+    const draft = currentDraft();
+    if (!draft) return;
+    try {
+      await showDeliveryJobs({
+        title: 'Draft delivery',
+        kind: 'bastyon',
+        load: async () => {
+          const { job } = await api.bastyon.draftDelivery(draft.id);
+          return { jobs: [job] };
+        },
+        retry: (_, version) => draft.jobId
+          ? api.bastyon.watchers.retryJob(draft.watcherId, draft.jobId, { version })
+          : api.bastyon.draftRetry(draft.id, { version }),
+        resolve: (_, data) => draft.jobId
+          ? api.bastyon.watchers.resolveJob(draft.watcherId, draft.jobId, data)
+          : api.bastyon.draftResolve(draft.id, data),
+      });
+      await loadDrafts();
+    } catch (error) {
+      showResult('publish-result', error.message, 'error');
+    }
+  });
 
   document.getElementById('save-draft-btn').addEventListener('click', async () => {
     try {

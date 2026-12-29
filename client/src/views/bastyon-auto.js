@@ -1,3 +1,4 @@
+import { showWatcherJobs } from './delivery-jobs.js';
 import { api } from '../api.js';
 import { fillOptions } from '../dom.js';
 import { watcherCard, watcherMeta } from './watcher-card.js';
@@ -319,6 +320,11 @@ export function renderBastyonAuto(username, onNavigate) {
     if (action === 'edit') return startEdit(id);
     const watcherApi = api.bastyon.watchers;
     try {
+      if (action === 'jobs') {
+        await showWatcherJobs(watcherApi, watcher, 'bastyon');
+        await loadWatchers();
+        return;
+      }
       if (action === 'reset') {
         if (await confirmWatcherReset(watcherApi, watcher)) await loadWatchers();
         return;

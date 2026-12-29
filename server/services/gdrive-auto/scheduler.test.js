@@ -227,7 +227,9 @@ test('a failed latest baseline delivery retries the same persisted job after fur
   assert.ok(afterW.seenVideoIds.includes(B));
   assert.ok(afterW.seenVideoIds.includes(C));
 
-  const second = makeDeps({ entries: [entry(D, 400), ...entries], now: () => start + 60_000 });
+  const retryAt = watchers.findJob(w.id, A).nextAttemptAt;
+  assert.ok(retryAt >= start + 60_000 && retryAt <= start + 66_000);
+  const second = makeDeps({ entries: [entry(D, 400), ...entries], now: () => retryAt });
   const result2 = await runWatcherCheck(w.id, second.deps);
   assert.equal(result2.uploaded.length, 1);
   assert.equal(result2.uploaded[0].videoId, A);

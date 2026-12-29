@@ -27,7 +27,7 @@ export function newWatcherJob(watcher, videoId, { updatedAt = Date.now(), ...ove
   return {
     id: jobId(id, sourceRevision, videoId), watcherId: id, sourceRevision, configVersion,
     videoId, sourceUrl, destinationId: watcher.driveFolderId || watcher.accountId || null,
-    rank: watcher.nextRank++, phase: 'pending', attempt: 0, nextAttemptAt: null, uploadDate: null,
+    rank: watcher.nextRank++, version: 1, phase: 'pending', attempt: 0, nextAttemptAt: null, uploadDate: null,
     draftId: null, mediaUrl: null, expectedTxid: null, txid: null, fileId: null,
     profileId: null, errorCode: null, updatedAt, ...overrides,
   };
@@ -41,13 +41,15 @@ export function addSeenIds(watcher, ids) {
   return true;
 }
 
+export function transitionJob(job, patch, at = Date.now()) {
+  Object.assign(job, patch, { version: (job.version ?? 1) + 1, updatedAt: at });
+  return job;
+}
+
 export function resetBaseline(watcher, { futureOnly = true, now = Date.now() } = {}) {
   for (const job of Object.values(watcher.jobs || {})) {
     if (job.sourceRevision === watcher.sourceRevision && ['pending', 'ready', 'retry_wait', 'downloading', 'staged'].includes(job.phase)) {
-      job.phase = 'cancelled';
-      job.errorCode = 'SOURCE_REPLACED';
-      job.quotaReserved = false;
-      job.updatedAt = now;
+      transitionJob(job, { phase: 'cancelled', errorCode: 'SOURCE_REPLACED', quotaReserved: false }, now);
     }
   }
   watcher.sourceRevision++;
@@ -78,10 +80,10 @@ function saveSuccess(watcher, job, log) {
 
 export function completeWatcherJob(watcher, job, log) {
   if (job.phase === 'succeeded') return false;
-  Object.assign(job, {
+  transitionJob(job, {
     phase: 'succeeded', fileId: log.fileId || null, draftId: log.draftId || null,
-    txid: log.txid || null, updatedAt: log.at, nextAttemptAt: null, quotaReserved: false, errorCode: null,
-  });
+    txid: log.txid || null, nextAttemptAt: null, quotaReserved: false, errorCode: null,
+  }, log.at);
   saveSuccess(watcher, job, log);
   watcher.uploadLog.push(log);
   if (job.sourceRevision === watcher.sourceRevision) addSeenIds(watcher, [log.videoId]);

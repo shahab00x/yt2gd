@@ -73,6 +73,7 @@ const repository = createWatcherRepository({
   path: WATCHERS_PATH, playlistAddAt: 'end', legacyCap: LEGACY_SEEN_CAP,
 });
 
+export const storedWatchers = () => repository.read().watchers;
 export const prepareWatchers = repository.prepare;
 export const mutateWatcher = repository.mutateWatcher;
 export const deleteWatcher = repository.remove;

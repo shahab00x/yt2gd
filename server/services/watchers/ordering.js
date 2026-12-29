@@ -12,13 +12,16 @@ export function quotaStatus(watcher, now = Date.now()) {
   const window = quotaWindowMs(watcher);
   const successful = (watcher.quotaEvents ?? watcher.uploadLog ?? [])
     .filter(event => event?.at > now - window);
-  const reserved = Object.values(watcher.jobs || {}).filter(job => job.quotaReserved && job.phase !== 'succeeded').length;
+  const reservations = Object.values(watcher.jobs || {}).filter(job => job.quotaReserved && job.phase !== 'succeeded' &&
+    (job.phase !== 'cancelled' || (job.reservationAt ?? job.updatedAt) > now - window));
+  const reserved = reservations.length;
   const limit = Math.max(0, watcher.dailyLimit || 0);
   const used = successful.length + reserved;
   const remaining = Math.max(0, limit - used);
   let nextQuotaAt = null;
-  if (!remaining && limit > reserved) {
-    const expiring = successful.map(event => event.at).sort((a, b) => a - b);
+  if (!remaining && limit > 0) {
+    const expiring = [...successful.map(event => event.at), ...reservations
+      .filter(job => job.phase === 'cancelled').map(job => job.reservationAt ?? job.updatedAt)].sort((a, b) => a - b);
     const needed = used - limit;
     if (expiring[needed] !== undefined) nextQuotaAt = expiring[needed] + window;
   }

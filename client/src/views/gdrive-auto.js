@@ -1,3 +1,4 @@
+import { showWatcherJobs } from './delivery-jobs.js';
 import { api } from '../api.js';
 import { fillOptions, externalLink } from '../dom.js';
 import { watcherCard, watcherMeta } from './watcher-card.js';
@@ -296,6 +297,11 @@ export function renderGdriveAuto(username, onNavigate) {
     if (action === 'edit') return startEdit(id);
     const watcherApi = api.gdriveAuto.watchers;
     try {
+      if (action === 'jobs') {
+        await showWatcherJobs(watcherApi, watcher, 'drive');
+        await loadWatchers();
+        return;
+      }
       if (action === 'ownership') {
         const outcome = await confirmDriveAdoption(watcherApi, watcher);
         if (outcome) {
