@@ -180,8 +180,9 @@ export function renderBastyon(username, onNavigate) {
               <input id="draft-title" class="form-control" type="text" placeholder="Post title (pre-filled from video)" />
             </div>
             <div class="form-group" style="grid-column: 1 / -1;">
-              <label for="draft-description">Description</label>
-              <textarea id="draft-description" class="form-control" rows="4" placeholder="Post body / description (pre-filled from video)"></textarea>
+              <label for="draft-description">Post message</label>
+              <textarea id="draft-description" class="form-control" rows="4" placeholder="Message shown in the published post" aria-describedby="draft-message-hint"></textarea>
+              <p id="draft-message-hint" class="hint"></p>
             </div>
             <div class="form-group" style="grid-column: 1 / -1;">
               <label for="draft-tags">Tags (comma separated)</label>
@@ -514,6 +515,9 @@ export function renderBastyon(username, onNavigate) {
     card.style.display = 'block';
     document.getElementById('draft-title').value = draft.title || '';
     document.getElementById('draft-description').value = draft.description || '';
+    document.getElementById('draft-message-hint').textContent = draft.jobId
+      ? 'This is the saved watcher message, including any generated attribution. You can edit it before retrying.'
+      : 'If this field is empty, the title becomes the post message.';
     document.getElementById('draft-tags').value = (draft.tags || []).join(', ');
     document.getElementById('draft-trim-start').value = draft.trimStart || '';
     document.getElementById('draft-trim-end').value = draft.trimEnd || '';

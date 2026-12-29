@@ -129,6 +129,7 @@ export const api = {
       create: (data) => request('POST', '/bastyon/watchers', data),
       update: (id, data) => request('PUT', `/bastyon/watchers/${id}`, data),
       remove: (id) => request('DELETE', `/bastyon/watchers/${id}`),
+      previewText: (settings, metadata) => request('POST', '/bastyon/watchers/preview-text', { settings, metadata }),
       preview: (id, action, patch) => request('POST', `/bastyon/watchers/${id}/preview`, { action, patch }),
       checkNow: (id, options) => request('POST', `/bastyon/watchers/${id}/check`, options),
       reset: (id, confirmation) => request('POST', `/bastyon/watchers/${id}/reset`, confirmation),

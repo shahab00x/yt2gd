@@ -12,13 +12,14 @@ import { requireAuth } from './auth.js';
 import * as watchers from '../services/bastyon/watchers.js';
 import { getAccountById } from '../services/bastyon/accounts.js';
 import { runWatcherCheck } from '../services/bastyon/scheduler.js';
+import { composePost, PostCompositionError, validatePostOptions } from '../services/bastyon/composition.js';
 
 const router = Router();
 const previews = createWatcherPreviews(watchers, 'bastyon');
 router.use(requireAuth);
 
 function toError(res, err, fallback = 500) {
-  if (err instanceof WatcherRunError || ['PLAN_CHANGED', 'LISTING_INVALID'].includes(err.code)) return res.status(err.statusCode).json({ error: err.message, code: err.code });
+  if (err instanceof WatcherRunError || err instanceof PostCompositionError || ['PLAN_CHANGED', 'LISTING_INVALID'].includes(err.code)) return res.status(err.statusCode).json({ error: err.message, code: err.code });
   if (err instanceof StoreUnavailableError) {
     return res.status(503).json({ error: err.message, code: err.code, details: err.details });
   }
@@ -31,6 +32,23 @@ function toError(res, err, fallback = 500) {
  */
 router.get('/', (req, res) => {
   res.json({ watchers: watchers.listWatchers({ summaries: true }) });
+});
+
+router.post('/preview-text', (req, res) => {
+  try {
+    const { settings, metadata } = req.body || {};
+    const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
+    if (!isObject(settings) || !isObject(metadata)) {
+      throw new PostCompositionError('Provide post settings and sample video metadata.');
+    }
+    const clean = {
+      ...validatePostOptions(settings),
+      defaultTags: watchers.normalizeTags(settings.defaultTags),
+    };
+    res.json(composePost(clean, metadata));
+  } catch (err) {
+    toError(res, err);
+  }
 });
 
 /**
@@ -63,6 +81,7 @@ router.post('/:id/preview', trackWork(async (req, res) => {
     const watcher = watchers.getWatcher(req.params.id);
     if (!watcher) return res.status(404).json({ error: 'Watcher not found.' });
     const change = previews.analyze(watcher, req.body?.action, req.body?.patch);
+    if (change.action === 'edit') validatePostOptions({ ...watcher, ...change.clean });
     res.json(await previews.preview(req, watcher, change));
   } catch (err) {
     toError(res, err);
@@ -79,6 +98,7 @@ router.put('/:id', trackWork(async (req, res) => {
       }
       const body = { ...req.body };
       const change = previews.analyze(existing, 'edit', body);
+      validatePostOptions({ ...existing, ...change.clean });
       const plan = await previews.verify(req, existing, change, change.sourceChanged || change.keepReduced);
       if (body.accountId !== undefined) {
         const account = getAccountById(body.accountId);

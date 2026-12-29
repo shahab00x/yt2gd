@@ -19,6 +19,13 @@ const AUDIO_TRACKS = [
   { value: 'ko', label: 'Korean' },
 ];
 
+const SAMPLE_METADATA = {
+  title: 'Sample video',
+  description: 'This description is copied from the sample video.\nIt can already contain a source link.',
+  videoId: 'example0001',
+  tags: ['sample', 'video'],
+};
+
 const state = {
   watchers: [],
   accounts: [],
@@ -168,10 +175,36 @@ export function renderBastyonAuto(username, onNavigate) {
             <div class="form-group" style="grid-column: 1 / -1;">
               <label for="watcher-tags">Default tags (comma separated)</label>
               <input id="watcher-tags" class="form-control" type="text" placeholder="crypto, vlog, tech" />
-              <p class="hint" style="margin:4px 0 0;">Always added <strong>first</strong>, in addition to the video's own tags. Max 15 tags total per post.</p>
+              <p class="hint" style="margin:4px 0 0;">Added first. Each post can have up to 15 tags.</p>
             </div>
           </div>
-          <p class="hint" id="watcher-mode-hint">Channel mode: uploads videos posted <strong>after creation</strong> — the archive is never backfilled. Oldest first, up to the upload quota, each video once. Uploads keep the title, description, tags, and gain a 🔗 link to the original. Videos that can't download yet (e.g. still live) retry automatically.</p>
+          <fieldset style="margin-top:16px">
+            <legend>Post text and tags</legend>
+            <div class="settings-grid">
+              <label><input id="watcher-include-description" type="checkbox" checked /> Copy the video description</label>
+              <label><input id="watcher-include-tags" type="checkbox" checked /> Import video tags and hashtags</label>
+              <label><input id="watcher-include-origin" type="checkbox" checked /> Add generated attribution</label>
+              <div class="form-group">
+                <label for="watcher-origin-position">Attribution position</label>
+                <select id="watcher-origin-position" class="form-control">
+                  <option value="after">After the description</option>
+                  <option value="before">Before the description</option>
+                </select>
+              </div>
+              <div class="form-group" style="grid-column:1 / -1">
+                <label for="watcher-origin-template">Attribution template</label>
+                <textarea id="watcher-origin-template" class="form-control" rows="2" aria-describedby="watcher-origin-help"></textarea>
+                <p id="watcher-origin-help" class="hint">Use {url}, {title} or {videoId}. Links in a copied description stay in that description.</p>
+              </div>
+            </div>
+            <div aria-live="polite">
+              <p class="hint">Preview with sample video information</p>
+              <p id="watcher-post-message" style="white-space:pre-wrap;overflow-wrap:anywhere"></p>
+              <p class="hint" id="watcher-post-tags"></p>
+              <p class="hint" id="watcher-post-size"></p>
+            </div>
+          </fieldset>
+          <p class="hint" id="watcher-mode-hint">Channel mode: uploads videos posted <strong>after creation</strong> — the archive is never backfilled. Oldest first, up to the upload quota, each video once. Videos that can't download yet (e.g. still live) retry automatically.</p>
           <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:12px;">
             <button id="watcher-save-btn" class="btn btn-primary">💾 Save Watcher</button>
             <button id="watcher-cancel-btn" class="btn btn-ghost" style="display:none;">Cancel</button>
@@ -328,8 +361,8 @@ export function renderBastyonAuto(username, onNavigate) {
 
   // ---------------- Form ----------------
   const MODE_HINTS = {
-    channel: 'Channel mode: uploads videos posted <strong>after creation</strong> — the archive is never backfilled. Oldest first, up to the upload quota, each video once. Uploads keep the title, description, tags, and gain a 🔗 link to the original. Videos that can\'t download yet (e.g. still live) retry automatically.',
-    playlist: 'Playlist mode: uploads <strong>newly added</strong> videos — existing items are remembered and skipped. Any video you add uploads, however old it is (playlists ignore video age). Oldest first, up to the upload quota, each video once. Uploads keep the title, description, tags, and gain a 🔗 link to the original.',
+    channel: 'Channel mode: uploads videos posted <strong>after creation</strong> — the archive is never backfilled. Oldest first, up to the upload quota, each video once. Videos that can\'t download yet (e.g. still live) retry automatically.',
+    playlist: 'Playlist mode: uploads <strong>newly added</strong> videos — existing items are remembered and skipped. Any video you add uploads, however old it is (playlists ignore video age). Oldest first, up to the upload quota, each video once.',
   };
   document.getElementById('watcher-type').addEventListener('change', (e) => {
     const isPlaylist = e.target.value === 'playlist';
@@ -342,6 +375,63 @@ export function renderBastyonAuto(username, onNavigate) {
 
   document.getElementById('watcher-save-btn').addEventListener('click', saveWatcher);
   document.getElementById('watcher-cancel-btn').addEventListener('click', resetForm);
+
+  const descriptionToggle = document.getElementById('watcher-include-description');
+  const tagsToggle = document.getElementById('watcher-include-tags');
+  const originToggle = document.getElementById('watcher-include-origin');
+  const originPosition = document.getElementById('watcher-origin-position');
+  const originTemplate = document.getElementById('watcher-origin-template');
+  const defaultTags = document.getElementById('watcher-tags');
+  const postMessage = document.getElementById('watcher-post-message');
+  const postTags = document.getElementById('watcher-post-tags');
+  const postSize = document.getElementById('watcher-post-size');
+  let previewTimer;
+  let previewRevision = 0;
+
+  function readPostOptions() {
+    return {
+      includeDescription: descriptionToggle.checked,
+      includeVideoTags: tagsToggle.checked,
+      includeOrigin: originToggle.checked,
+      originPosition: originPosition.value,
+      originTemplate: originTemplate.value,
+      defaultTags: defaultTags.value,
+    };
+  }
+
+  function queuePostPreview() {
+    originPosition.disabled = originTemplate.disabled = !originToggle.checked;
+    clearTimeout(previewTimer);
+    const revision = ++previewRevision;
+    postMessage.textContent = '';
+    postTags.textContent = '';
+    postSize.textContent = 'Updating preview…';
+    previewTimer = setTimeout(async () => {
+      try {
+        const result = await api.bastyon.watchers.previewText(readPostOptions(), SAMPLE_METADATA);
+        if (revision !== previewRevision || !postMessage.isConnected) return;
+        postMessage.textContent = result.message;
+        postTags.textContent = result.tags.length ? `Tags · ${result.tags.join(', ')}` : 'No tags';
+        postSize.textContent = `Estimated payload · ${result.bytes.toLocaleString()} / ${result.limit.toLocaleString()} bytes. ${result.warnings.join(' ')}`;
+      } catch (error) {
+        if (revision === previewRevision && postMessage.isConnected) postSize.textContent = error.message;
+      }
+    }, 200);
+  }
+
+  function fillPostOptions(watcher = {}) {
+    descriptionToggle.checked = watcher.includeDescription ?? true;
+    tagsToggle.checked = watcher.includeVideoTags ?? true;
+    originToggle.checked = watcher.includeOrigin ?? true;
+    originPosition.value = watcher.originPosition ?? 'after';
+    originTemplate.value = watcher.originTemplate ?? '🔗 Original: {url}';
+    defaultTags.value = (watcher.defaultTags || []).join(', ');
+    queuePostPreview();
+  }
+
+  for (const input of [descriptionToggle, tagsToggle, originToggle, originPosition, originTemplate, defaultTags]) {
+    input.addEventListener('input', queuePostPreview);
+  }
 
   function readForm() {
     return {
@@ -356,7 +446,7 @@ export function renderBastyonAuto(username, onNavigate) {
       checkIntervalMinutes: Number(document.getElementById('watcher-interval').value),
       dailyLimit: Number(document.getElementById('watcher-limit').value),
       limitWindowHours: Number(document.getElementById('watcher-window').value),
-      defaultTags: document.getElementById('watcher-tags').value,
+      ...readPostOptions(),
     };
   }
 
@@ -412,7 +502,7 @@ export function renderBastyonAuto(username, onNavigate) {
     document.getElementById('watcher-interval').value = w.checkIntervalMinutes ?? 15;
     document.getElementById('watcher-limit').value = w.dailyLimit ?? 5;
     document.getElementById('watcher-window').value = w.limitWindowHours ?? 24;
-    document.getElementById('watcher-tags').value = (w.defaultTags || []).join(', ');
+    fillPostOptions(w);
     document.getElementById('watcher-cancel-btn').style.display = '';
     document.getElementById('watcher-form-msg').style.display = 'none';
     window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
@@ -434,7 +524,7 @@ export function renderBastyonAuto(username, onNavigate) {
     document.getElementById('watcher-interval').value = 15;
     document.getElementById('watcher-limit').value = 5;
     document.getElementById('watcher-window').value = 24;
-    document.getElementById('watcher-tags').value = '';
+    fillPostOptions();
     document.getElementById('watcher-cancel-btn').style.display = 'none';
     if (!keepMsg) document.getElementById('watcher-form-msg').style.display = 'none';
   }
@@ -446,6 +536,7 @@ export function renderBastyonAuto(username, onNavigate) {
     await loadVault();
   }
 
+  fillPostOptions();
   refreshAll();
   const pollInterval = setInterval(async () => {
     await loadWatchers();
@@ -455,6 +546,8 @@ export function renderBastyonAuto(username, onNavigate) {
   const originalOnNavigate = onNavigate;
   onNavigate = (target) => {
     clearInterval(pollInterval);
+    clearTimeout(previewTimer);
+    previewRevision++;
     originalOnNavigate(target);
   };
 }
