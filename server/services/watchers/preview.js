@@ -57,7 +57,8 @@ export function createWatcherPreviews(watchers, kind, defaults = {}) {
     const identity = clean.sourceUrl === undefined ? watcher.sourceIdentity : sourceIdentity(clean.type, clean.sourceUrl);
     return {
       action, clean, sourceChanged: identity !== watcher.sourceIdentity,
-      keepReduced: kind === 'drive' && clean.keepFiles !== undefined && clean.keepFiles < watcher.keepFiles,
+      keepReduced: kind === 'drive' && clean.keepFiles !== undefined && (clean.keepFiles < watcher.keepFiles ||
+        (clean.keepFiles === watcher.keepFiles && Boolean(watcher.retentionApproval))),
     };
   }
 

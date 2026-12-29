@@ -12,9 +12,6 @@ import {
   countFolderFiles,
   sanitizeDriveFileName,
   sanitizeDriveFolderName,
-  selectCandidateEntries,
-  selectFilesToDelete,
-  sortNewestFirst,
   videoIdFromDriveFileName,
 } from './helpers.js';
 import {
@@ -54,79 +51,18 @@ test('buildRemoteFileName truncates very long titles but keeps the extension', (
   assert.ok(name.length <= 220);
 });
 
-test('videoIdFromDriveFileName extracts the id used for crash-safe dedup', () => {
+test('videoIdFromDriveFileName reads the display hint used in legacy adoption', () => {
   assert.equal(videoIdFromDriveFileName('dQw4w9WgXcQ - title.mp4'), 'dQw4w9WgXcQ');
   assert.equal(videoIdFromDriveFileName('a_B-c_D-123 - title.mkv'), 'a_B-c_D-123');
   assert.equal(videoIdFromDriveFileName('manual file.mp4'), null);
 });
 
-// --- Newest-first selection ---
-
-test('sortNewestFirst sorts by timestamp and preserves listing order when timestamps are missing', () => {
-  const withTs = [
-    { videoId: 'a', timestamp: 100 },
-    { videoId: 'b', timestamp: 300 },
-    { videoId: 'c', timestamp: 200 },
-  ];
-  assert.deepEqual(sortNewestFirst(withTs).map((e) => e.videoId), ['b', 'c', 'a']);
-
-  const noTs = [
-    { videoId: 'newest', timestamp: null },
-    { videoId: 'older', timestamp: null },
-  ];
-  assert.deepEqual(sortNewestFirst(noTs).map((e) => e.videoId), ['newest', 'older']);
-
-  const mixed = [
-    { videoId: 'listing-first', timestamp: null },
-    { videoId: 'listing-second', timestamp: 300 },
-  ];
-  assert.deepEqual(sortNewestFirst(mixed).map((e) => e.videoId), ['listing-first', 'listing-second']);
-});
-
-test('selectCandidateEntries keeps the newest N and reports the backlog', () => {
-  const entries = [
-    { videoId: 'old', timestamp: 100 },
-    { videoId: 'new', timestamp: 500 },
-    { videoId: 'mid', timestamp: 300 },
-    { videoId: 'older', timestamp: 50 },
-  ];
-  const { candidates, backlog } = selectCandidateEntries(entries, 2);
-  assert.deepEqual(candidates.map((e) => e.videoId), ['new', 'mid']);
-  assert.deepEqual(backlog.map((e) => e.videoId), ['old', 'older']);
-});
-
-// --- Retention ---
-
-const file = (id, createdTime, extra = {}) => ({
-  id,
-  name: `${id}.mp4`,
-  mimeType: 'video/mp4',
-  createdTime,
-  ...extra,
-});
-
-test('selectFilesToDelete keeps the newest N files', () => {
-  const files = [
-    file('a', '2026-01-01T00:00:00Z'),
-    file('b', '2026-01-02T00:00:00Z'),
-    file('c', '2026-01-03T00:00:00Z'),
-    file('d', '2026-01-04T00:00:00Z'),
-  ];
-  assert.deepEqual(selectFilesToDelete(files, 2).map((f) => f.id), ['b', 'a']);
-});
-
-test('selectFilesToDelete ignores folders and never deletes a protected upload', () => {
-  const files = [
-    file('a', '2026-01-01T00:00:00Z'),
-    file('b', '2026-01-02T00:00:00Z'),
-    file('c', '2026-01-03T00:00:00Z'),
-    { id: 'sub', name: 'sub', mimeType: DRIVE_FOLDER_MIME, createdTime: '2026-01-04T00:00:00Z' },
-  ];
-  assert.equal(countFolderFiles(files), 3);
-  assert.deepEqual(
-    selectFilesToDelete(files, 1, { protectedFileIds: ['a'] }).map((f) => f.id),
-    ['b'],
-  );
+test('folder totals exclude folders and trash', () => {
+  assert.equal(countFolderFiles([
+    { id: 'media', mimeType: 'video/mp4' },
+    { id: 'sub', mimeType: DRIVE_FOLDER_MIME },
+    { id: 'old', mimeType: 'video/mp4', trashed: true },
+  ]), 1);
 });
 
 // --- Validation ---

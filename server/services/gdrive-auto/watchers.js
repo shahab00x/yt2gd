@@ -10,8 +10,7 @@ import { DRIVE_DATA_DIR as DATA_DIR } from '../runtime-paths.js';
  * also carry the video-id prefix, so a crash between upload and mark-seen
  * cannot cause a duplicate.
  *
- * While retention is suspended, `keepFiles` limits the number of new items
- * selected per check. The stored Drive file count describes the folder.
+ * Retention uses the rank and confirmed receipt of each managed Drive file.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -248,6 +247,7 @@ export function toSummary(w) {
     ownedFileCount: w.ownedFileCount ?? null,
     unmanagedFileCount: w.unmanagedFileCount ?? null,
     ownershipConflictCount: w.ownershipConflictCount ?? null,
+    retentionWarning: w.retentionWarning || '',
     lastEntryCount: w.lastEntryCount || 0,
     maxEntriesSeen: w.maxEntriesSeen || 0,
     recentErrors: (w.recentErrors || []).slice(0, MAX_RECENT_ERRORS),

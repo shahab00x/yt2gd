@@ -168,3 +168,21 @@ test('one watcher create sends its job properties without a hidden retry on disc
   }), /response lost/);
   assert.equal(calls, 1);
 });
+
+test('guarded retention uses a single recoverable Drive trash update', async () => {
+  const { trashDriveFile } = await import('../gdrive.js');
+  let writes = 0;
+  const drive = { files: {
+    delete: () => assert.fail('permanent deletion is forbidden'),
+    update: async (request, options) => {
+      writes++;
+      assert.equal(request.fileId, 'fixture-file');
+      assert.deepEqual(request.requestBody, { trashed: true });
+      assert.equal(options.retry, false);
+      assert.equal(options.headers['If-Match'], 'fixture-etag');
+      return { data: { id: request.fileId, trashed: true } };
+    },
+  } };
+  await trashDriveFile(drive, 'fixture-file', 'fixture-etag');
+  assert.equal(writes, 1);
+});

@@ -37,10 +37,8 @@ export function sanitizeDriveFileName(name) {
 }
 
 /**
- * Build the deterministic remote file name used for dedup across restarts:
- *   <videoId> - <title>.<ext>
- * The video id prefix lets a later check recognize an upload that completed
- * just before a crash, even if the watcher's seen state was never saved.
+ * Build a readable remote file name with a video ID prefix.
+ * Ownership and deduplication use confirmed Drive receipts and properties.
  */
 export function buildRemoteFileName(videoId, filePath) {
   const id = String(videoId || '').replace(/[^A-Za-z0-9_-]/g, '');
@@ -60,31 +58,7 @@ export function videoIdFromDriveFileName(name) {
   return match ? match[1] : null;
 }
 
-/** Newest-first ordering. Flat YouTube listings are already newest-first. */
-export function sortNewestFirst(entries) {
-  const list = [...(entries || [])];
-  if (list.length < 2) return list;
-  // Mixed/unknown timestamps are common in flat listings. In that case the
-  // listing order is more trustworthy than treating missing dates as "oldest".
-  if (!list.every((e) => e && e.timestamp)) return list;
-  return list.sort((a, b) => (Number(b?.timestamp) || 0) - (Number(a?.timestamp) || 0));
-}
-
-/**
- * Split fresh entries into the ones worth uploading now and the backlog that
- * would be pruned immediately anyway. With keepFiles=3, uploading more than
- * the newest 3 new videos can never affect the final folder state.
- */
-export function selectCandidateEntries(entries, keepFiles) {
-  const ordered = sortNewestFirst(entries);
-  const keep = Math.max(0, Number.parseInt(keepFiles, 10) || 0);
-  return {
-    candidates: ordered.slice(0, keep),
-    backlog: ordered.slice(keep),
-  };
-}
-
-/** Files that count toward retention: real files, not subfolders/trash. */
+/** Files shown in the folder's general file count. */
 export function folderFiles(files) {
   return (files || []).filter(
     (f) => f && f.id && f.mimeType !== DRIVE_FOLDER_MIME && f.trashed !== true,
@@ -93,30 +67,6 @@ export function folderFiles(files) {
 
 export function countFolderFiles(files) {
   return folderFiles(files).length;
-}
-
-function fileTimestamp(file) {
-  return (
-    Date.parse(file?.createdTime || '') ||
-    Date.parse(file?.modifiedTime || '') ||
-    0
-  );
-}
-
-/**
- * Return the files that should be deleted to leave at most `keepFiles`.
- * `protectedFileIds` (the just-uploaded file) are never selected for deletion,
- * even if its createdTime is unexpectedly old.
- */
-export function selectFilesToDelete(files, keepFiles, { protectedFileIds = [] } = {}) {
-  const keep = Math.max(0, Number.parseInt(keepFiles, 10) || 0);
-  const protectedSet = new Set(protectedFileIds || []);
-  const sorted = [...folderFiles(files)].sort((a, b) => {
-    const diff = fileTimestamp(b) - fileTimestamp(a);
-    if (diff !== 0) return diff;
-    return String(a.id).localeCompare(String(b.id));
-  });
-  return sorted.slice(keep).filter((f) => !protectedSet.has(f.id));
 }
 
 /** Compare eligible work with verified, ranked managed files. */

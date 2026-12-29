@@ -245,14 +245,22 @@ export async function listDriveFolderFiles(drive, folderId) {
 }
 
 export async function readDriveFile(drive, fileId) {
-  const { data } = await drive.files.get({ fileId, fields: driveFields });
-  return data;
+  const { data, headers } = await drive.files.get({ fileId, fields: driveFields });
+  return { ...data, etag: headers?.get?.('etag') || headers?.etag };
 }
 
 export async function tagDriveFile(drive, fileId, appProperties) {
   const { data } = await drive.files.update({
     fileId, requestBody: { appProperties }, fields: driveFields,
   }, { retry: false });
+  return data;
+}
+
+export async function trashDriveFile(drive, fileId, etag) {
+  const { data } = await drive.files.update({
+    fileId, requestBody: { trashed: true }, fields: 'id, trashed',
+  }, { retry: false, ...(etag ? { headers: { 'If-Match': etag } } : {}) });
+  if (data?.id !== fileId || data.trashed !== true) throw driveError('TRASH_UNCONFIRMED', 'Drive did not confirm the trash operation.', 502);
   return data;
 }
 

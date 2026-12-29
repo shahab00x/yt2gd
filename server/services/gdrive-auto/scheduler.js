@@ -5,9 +5,10 @@ import { filterCookies, downloadWithMetadata, TMP_DIR } from '../downloader.js';
 import { fetchSourceListing, fetchUploadDate } from '../bastyon/monitor.js';
 import { createWatcherRunner, createWatcherTicker, WatcherRunError } from '../watchers/runner.js';
 import { buildRemoteFileName, countFolderFiles, planDriveSelection } from './helpers.js';
+import { runDriveRetention } from './retention.js';
 import { classifyDriveFolder } from './ownership.js';
 import { driveJobProperties, reconcileDriveJob } from './identity.js';
-import { getDriveClient, ensureAutoUploadFolder, readPinnedDriveFolder, listDriveFolderFiles, uploadFileToDriveFolder } from '../gdrive.js';
+import { getDriveClient, ensureAutoUploadFolder, readPinnedDriveFolder, listDriveFolderFiles, readDriveFile, trashDriveFile, uploadFileToDriveFolder } from '../gdrive.js';
 import * as watchers from './watchers.js';
 
 const run = createWatcherRunner(watchers, 'drive');
@@ -22,6 +23,8 @@ export function runWatcherCheck(id, {
   readFolder = readPinnedDriveFolder,
   listFolderFiles = listDriveFolderFiles,
   uploadFile = uploadFileToDriveFolder,
+  inspectFile = readDriveFile,
+  trashFile = trashDriveFile,
   ...options
 } = {}) {
   return run(id, { ...options, fetchListing, fetchDate }, async context => {
@@ -109,7 +112,30 @@ export function runWatcherCheck(id, {
     const plan = planDriveSelection(candidates, managed, watcher.keepFiles);
     for (const job of plan.superseded) storeJob(job.id, { phase: 'superseded', errorCode: 'NEWER_FILES_RETAINED' });
     result.skippedBacklog = plan.superseded.length;
-    if (!plan.candidates.length) return;
+    const retain = async () => {
+      const retention = await runDriveRetention({
+        guard: check,
+        list: async current => {
+          const pinned = await readFolder(drive, current.driveFolderId, current.driveFolderParentId);
+          return listFolderFiles(drive, pinned.id);
+        },
+        inspect: fileId => inspectFile(drive, fileId),
+        trash: (fileId, etag) => trashFile(drive, fileId, etag),
+        protectedFileIds: result.uploaded.map(upload => upload.fileId),
+      });
+      result.pruned += retention.trashed.length;
+      result.warnings.push(...retention.warnings.map(warning => warning.message));
+      if (retention.trashed.length || retention.warnings.length || check().retentionWarning || (retention.complete && check().retentionApproval)) mutate(current => {
+        current.driveFileCount = Math.max(0, current.driveFileCount - retention.trashed.length);
+        current.ownedFileCount = Math.max(0, current.ownedFileCount - retention.trashed.length);
+        current.retentionWarning = retention.warnings[0]?.message || '';
+        if (retention.complete) current.retentionApproval = null;
+      });
+    };
+    if (!plan.candidates.length) {
+      await retain();
+      return;
+    }
 
     const settings = loadSettings();
     const cookiesPath = settings.cookiesPath && existsSync(settings.cookiesPath) ? filterCookies(settings.cookiesPath) : null;
@@ -172,6 +198,7 @@ export function runWatcherCheck(id, {
         }
       }
     }
+    if (!result.failed.length) await retain();
   });
 }
 

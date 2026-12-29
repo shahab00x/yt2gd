@@ -12,6 +12,7 @@ import { Router } from 'express';
 import { requireAuth } from './auth.js';
 import * as watchers from '../services/gdrive-auto/watchers.js';
 import { isId } from '../services/json-repository.js';
+import { runDriveRetention } from '../services/gdrive-auto/retention.js';
 import { isLegacyMatch, matchesTaggedFile, planOwnedRetention, propertiesAfterAdoption } from '../services/gdrive-auto/ownership.js';
 import { runWatcherCheck, withDriveWatcherLock } from '../services/gdrive-auto/scheduler.js';
 import {
@@ -22,6 +23,7 @@ import {
   readDriveFile,
   renameDriveFolder,
   tagDriveFile,
+  trashDriveFile,
 } from '../services/gdrive.js';
 
 const router = Router();
@@ -48,7 +50,7 @@ function toError(res, err, fallback = 500) {
 function driveOperations(req) {
   return {
     connect: getDriveClient, read: readPinnedDriveFolder, create: ensureAutoUploadFolder, rename: renameDriveFolder,
-    listFiles: listDriveFolderFiles, getFile: readDriveFile, tagFile: tagDriveFile,
+    listFiles: listDriveFolderFiles, getFile: readDriveFile, tagFile: tagDriveFile, trashFile: trashDriveFile,
     ...req.app?.locals?.driveDestination,
   };
 }
@@ -113,27 +115,71 @@ router.put('/:id', trackWork(async (req, res) => {
       const body = { ...req.body };
       const change = previews.analyze(existing, 'edit', body);
       const plan = await previews.verify(req, existing, change, change.sourceChanged || change.keepReduced);
-      let renamed = false;
-      if (change.clean.folderName && change.clean.folderName !== existing.folderName) {
-        if (watchers.isFolderNameTaken(change.clean.folderName, existing.id)) {
-          return res.status(400).json({ error: 'A watcher already uses that folder name.' });
-        }
-        if (existing.driveFolderId) {
-          await withDriveWatcherLock(existing.id, async () => {
+      const renaming = Boolean(change.clean.folderName && change.clean.folderName !== existing.folderName);
+      const applyEdit = async () => {
+        let renamed = false;
+        if (renaming) {
+          if (watchers.isFolderNameTaken(change.clean.folderName, existing.id)) {
+            return res.status(400).json({ error: 'A watcher already uses that folder name.' });
+          }
+          if (existing.driveFolderId) {
             const operations = driveOperations(req);
             const drive = operations.connect();
             const folder = await operations.read(drive, existing.driveFolderId, existing.driveFolderParentId);
             await operations.rename(drive, folder.id, change.clean.folderName);
             renamed = true;
+          }
+        }
+        let updated = watchers.updateWatcher(existing.id, body, {
+          version: existing.configVersion,
+          apply: watcher => {
+            if (plan?.discovery) applyAcceptedDiscovery(watcher, plan.discovery, plan.ranked);
+            if (change.keepReduced && watcher.driveFolderId) {
+              watcher.retentionApproval = { fileIds: plan.affectedFiles.map(file => file.id), at: Date.now() };
+            } else if (change.clean.keepFiles > existing.keepFiles) {
+              watcher.retentionApproval = null;
+            }
+            if (renamed) watcher.driveFolderName = change.clean.folderName;
+          },
+        });
+        if (!updated) return res.status(404).json({ error: 'Watcher not found.' });
+
+        let warning = '';
+        if (change.keepReduced && updated.driveFolderId) {
+          const operations = driveOperations(req);
+          const drive = operations.connect();
+          const version = updated.configVersion;
+          const guard = () => {
+            const current = watchers.getWatcher(existing.id);
+            if (current?.configVersion !== version || current.driveFolderId !== existing.driveFolderId) {
+              throw new WatcherRunError('WATCHER_STALE', 'The watcher or Drive destination changed.');
+            }
+            return current;
+          };
+          const result = await runDriveRetention({
+            guard,
+            list: async current => {
+              const folder = await operations.read(drive, current.driveFolderId, current.driveFolderParentId);
+              return operations.listFiles(drive, folder.id);
+            },
+            inspect: id => operations.getFile(drive, id),
+            trash: (id, etag) => operations.trashFile(drive, id, etag),
+          });
+          warning = result.warnings[0]?.message || (result.skipped ? 'Retention is waiting for the current work to settle.' : '');
+          updated = watchers.mutateWatcher(existing.id, current => {
+            current.driveFileCount = Math.max(0, current.driveFileCount - result.trashed.length);
+            current.ownedFileCount = Math.max(0, (current.ownedFileCount || 0) - result.trashed.length);
+            current.retentionWarning = warning;
+            if (result.complete) current.retentionApproval = null;
           });
         }
+        res.json({ success: true, watcher: watchers.toSummary(updated), renamed, warning });
+      };
+      if (change.keepReduced || (renaming && existing.driveFolderId)) {
+        await withDriveWatcherLock(existing.id, applyEdit);
+      } else {
+        await applyEdit();
       }
-      const updated = watchers.updateWatcher(existing.id, body, {
-        version: existing.configVersion,
-        apply: plan?.discovery ? watcher => applyAcceptedDiscovery(watcher, plan.discovery, plan.ranked) : undefined,
-      });
-      if (!updated) return res.status(404).json({ error: 'Watcher not found.' });
-      res.json({ success: true, watcher: watchers.toSummary(updated), renamed, warning: '' });
     });
   } catch (err) {
     toError(res, err);
@@ -249,6 +295,8 @@ router.post('/:id/destination', trackWork(async (req, res) => {
         current.driveFolderParentId = folder.parentId || '';
         current.driveFolderUrl = folder.webViewLink || `https://drive.google.com/drive/folders/${folder.id}`;
         current.driveFileCount = 0;
+        current.retentionApproval = null;
+        current.retentionWarning = '';
         current.destinationIntent = null;
         current.configVersion++;
       });
