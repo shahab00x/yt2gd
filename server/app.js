@@ -1,15 +1,15 @@
+import { tempJobs } from './services/temp-jobs.js';
 import { installYtdlp, isBinaryUpdateLocked, restoreYtdlp } from './services/binary-updater.js';
 import { prepareCookieProfiles } from './services/cookie-profiles.js';
 import { repairDelivery } from './services/watchers/repair.js';
-import { mkdirSync } from 'node:fs';
 import { createApp } from './create-app.js';
 import { retryDueDrafts } from './services/bastyon/publisher.js';
 import { startWatcherScheduler } from './services/bastyon/scheduler.js';
 import { startGdriveWatcherScheduler } from './services/gdrive-auto/scheduler.js';
 
-import { INSTALL_ROOT, DATA_DIR, DRIVE_DATA_DIR, TMP_DIR, LEGACY_SETTINGS_PATH, DEPLOYMENT_HOME } from './services/runtime-paths.js';
+import { INSTALL_ROOT, DATA_DIR, DRIVE_DATA_DIR, LEGACY_SETTINGS_PATH, DEPLOYMENT_HOME } from './services/runtime-paths.js';
 import { migrateLegacySettings } from './services/settings.js';
-import { prepareTransfers } from './services/store.js';
+import { prepareTransfers, recoverTransfers } from './services/store.js';
 import { prepareAccounts } from './services/bastyon/accounts.js';
 import { prepareDrafts } from './services/bastyon/drafts.js';
 import { prepareWatchers as prepareBastyonWatchers } from './services/bastyon/watchers.js';
@@ -74,13 +74,14 @@ function prepareStore(prepare) {
 
 async function startWorkers() {
   const settingsReady = prepareStore(migrateLegacySettings) && prepareStore(prepareCookieProfiles);
-  prepareStore(prepareTransfers);
+  const transfersReady = prepareStore(prepareTransfers);
   const accountsReady = prepareStore(prepareAccounts);
   const draftsReady = prepareStore(prepareDrafts);
   const bastyonWatchersReady = prepareStore(prepareBastyonWatchers);
   const driveWatchersReady = prepareStore(prepareDriveWatchers);
-  mkdirSync(TMP_DIR, { recursive: true });
-  let deliveryReady = draftsReady && (bastyonWatchersReady || driveWatchersReady);
+  const tempReady = prepareStore(() => tempJobs.recover());
+  if (tempReady && transfersReady) prepareStore(() => recoverTransfers(tempJobs));
+  let deliveryReady = tempReady && draftsReady && (bastyonWatchersReady || driveWatchersReady);
   if (deliveryReady && process.env.ASTRA_WORKERS_PAUSED !== '1') {
     try {
       await repairDelivery({}, { bastyonReady: bastyonWatchersReady, driveReady: driveWatchersReady });
@@ -90,6 +91,22 @@ async function startWorkers() {
     }
   }
   work.resume();
+  if (tempReady && transfersReady) {
+    const sweep = async () => {
+      const leave = work.enter();
+      if (!leave) return;
+      try {
+        const { failed } = await tempJobs.sweep();
+        if (failed) console.warn('[Storage] Some temporary job directories could not be collected.');
+      } catch {
+        console.error('[Storage] Temporary job collection is unavailable.');
+      } finally {
+        leave();
+      }
+    };
+    await sweep();
+    setInterval(sweep, 60 * 60_000);
+  }
   if (deliveryReady && settingsReady && accountsReady && bastyonWatchersReady) {
     startWatcherScheduler();
     let retryRunning = false;

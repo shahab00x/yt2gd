@@ -21,15 +21,13 @@ function putTransfer(transfers, id, data) {
   });
 }
 
+export function getTransfer(id) {
+  const transfers = store.read();
+  return Object.hasOwn(transfers, id) ? transfers[id] : null;
+}
+
 export function beginTransfer(id, data) {
-  store.mutate(transfers => {
-    for (const [oldId, transfer] of Object.entries(transfers)) {
-      if (transfer.url === data.url && ['paused_user', 'paused_quota'].includes(transfer.status)) {
-        delete transfers[oldId];
-      }
-    }
-    putTransfer(transfers, id, data);
-  });
+  return saveTransfer(id, data);
 }
 
 export function saveTransfer(id, data) {
@@ -45,4 +43,30 @@ export function deleteTransfer(id) {
 
 export function updateTransferStatus(id, status, extra = {}) {
   saveTransfer(id, { status, ...extra });
+}
+
+export function recoverTransfers(tempJobs) {
+  store.mutate(transfers => {
+    let changed = false;
+    for (const [id, record] of Object.entries(transfers)) {
+      if (!record.owner || !record.tempId || ['paused_user', 'paused_quota', 'interrupted'].includes(record.status)) continue;
+      const job = tempJobs.get(record.tempId);
+      if (job?.state === 'ready' || job?.state === 'terminal') {
+        delete transfers[id];
+      } else {
+        const confirmed = job?.confirmedBatch >= (record.batch || 1);
+        const canResume = job && (confirmed || (record.status === 'downloading' && record.torrentMode === 'folder' &&
+          typeof record.url === 'string' && record.url.startsWith('magnet:?')));
+        if (canResume) {
+          putTransfer(transfers, id, { status: 'paused_user',
+            ...(confirmed ? { nextBatchIndex: job.confirmedBatch, batchState: 'confirmed' } : {}) });
+          tempJobs.mark(job.id, 'paused');
+        } else {
+          putTransfer(transfers, id, { status: 'interrupted', error: 'Transfer interrupted. Review existing files before continuing.' });
+        }
+      }
+      changed = true;
+    }
+    return changed;
+  });
 }

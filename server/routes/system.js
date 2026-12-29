@@ -1,11 +1,11 @@
 import { trackWork } from '../services/deployment/drain.js';
 import { Router } from 'express';
-import { existsSync, statSync, readdirSync } from 'fs';
-import { join } from 'path';
+import { readdirSync } from 'node:fs';
 import { requireAuth } from './auth.js';
-import { TMP_DIR, clearTmp } from '../services/downloader.js';
-import { getDiskUsage, getDirSize } from '../services/system_utils.js';
-import { uploadFolderToGDrive } from '../services/gdrive.js';
+import { TMP_DIR } from '../services/runtime-paths.js';
+import { TempJobError, tempJobs } from '../services/temp-jobs.js';
+import { getDiskUsage } from '../services/system_utils.js';
+import { uploadFolderToGDrive, uploadToGDrive } from '../services/gdrive.js';
 
 import { BinaryUpdateError, inspectYtdlp } from '../services/binary-updater.js';
 import { loadSettings } from '../services/settings.js';
@@ -17,111 +17,38 @@ const router = Router();
 router.use(requireAuth);
 
 
-/**
- * GET /api/system/status
- * Returns disk usage and tmp folder size.
- */
 router.get('/status', (req, res) => {
-  const disk = getDiskUsage();
-  const tmpSize = getDirSize(TMP_DIR);
-
-  // List contents of tmp folder
-  let tmpContents = [];
-  try {
-    if (existsSync(TMP_DIR)) {
-      tmpContents = readdirSync(TMP_DIR, { withFileTypes: true }).map(entry => {
-        const fullPath = join(TMP_DIR, entry.name);
-        const size = entry.isDirectory() ? getDirSize(fullPath) : (statSync(fullPath).size || 0);
-        return { name: entry.name, isDir: entry.isDirectory(), size };
-      });
-    }
-  } catch (_) {}
-
-  res.json({
-    disk: {
-      total: disk.total,
-      free: disk.free,
-      used: disk.total - disk.free,
-    },
-    tmp: {
-      path: TMP_DIR,
-      size: tmpSize,
-      contents: tmpContents,
-    }
-  });
+  const { total, free, used } = getDiskUsage();
+  const contents = tempJobs.list(req.session.user.username);
+  res.json({ disk: { total, free, used }, tmp: { size: contents.reduce((total, file) => total + file.size, 0), contents } });
 });
 
-/**
- * POST /api/system/clear-tmp
- * Wipes the entire tmp directory.
- */
-router.post('/clear-tmp', (req, res) => {
-  clearTmp();
-  res.json({ success: true, message: 'Temporary folder cleared.' });
-});
+router.post('/clear-tmp', trackWork(async (req, res) => {
+  const result = await tempJobs.sweep();
+  try { result.protected += readdirSync(TMP_DIR).filter(name => name !== 'jobs').length; } catch {}
+  res.status(result.failed ? 207 : 200).json({ success: result.failed === 0, ...result });
+}));
 
-/**
- * POST /api/system/upload-files
- * Manually uploads files/folders from tmp to Google Drive.
- * Body: { targetName: string } - name of folder or file in tmp dir
- */
+// Only retained artifacts owned by this user can be uploaded by this route.
 router.post('/upload-files', trackWork(async (req, res) => {
-  const { targetName } = req.body;
-
-  if (!targetName || typeof targetName !== 'string') {
-    return res.status(400).json({ error: 'Target name is required.' });
-  }
-
-  const targetPath = join(TMP_DIR, targetName);
-
-  // Security check: ensure target is within TMP_DIR
-  if (!targetPath.startsWith(TMP_DIR)) {
-    return res.status(403).json({ error: 'Access denied.' });
-  }
-
-  if (!existsSync(targetPath)) {
-    return res.status(404).json({ error: `Target not found: ${targetName}` });
-  }
-
+  const { artifactId, targetName } = req.body || {};
+  let file;
   try {
-    const stats = statSync(targetPath);
-    const abortSignal = new AbortController().signal;
-
-    let result;
-    if (stats.isDirectory()) {
-      // Upload as folder
-      console.log(`📂 Uploading folder: ${targetName}`);
-      result = await uploadFolderToGDrive(targetPath, targetName, ({ uploaded, total, speed, percent, currentFile }) => {
-        console.log(`[Upload] ${currentFile}: ${Math.round(percent)}%`);
-      }, abortSignal);
-    } else {
-      // Upload as single file
-      const { uploadToGDrive } = await import('../services/gdrive.js');
-      console.log(`📄 Uploading file: ${targetName}`);
-      result = await uploadToGDrive(targetPath, ({ uploaded, total, speed, percent }) => {
-        console.log(`[Upload] ${Math.round(percent)}%`);
-      }, abortSignal);
-    }
-
-    res.json({
-      success: true,
-      message: `Successfully uploaded "${targetName}" to Google Drive.`,
-      fileInfo: result
-    });
-  } catch (err) {
-    if (err instanceof StoreUnavailableError) return sendDeploymentError(res, err);
-    console.error(`Failed to upload ${targetName}:`, err.message);
-    res.status(500).json({
-      success: false,
-      error: `Upload failed: ${err.message}`
-    });
+    file = tempJobs.openArtifact(artifactId || targetName, req.session.user.username, { exclusive: true });
+    const ops = req.app.locals.transferAdapters || {};
+    const result = file.isDir
+      ? await (ops.uploadFolder || uploadFolderToGDrive)(file.path, file.name)
+      : await (ops.upload || uploadToGDrive)(file.path);
+    res.json({ success: true, message: `Uploaded "${file.name}" to Google Drive.`, fileInfo: result });
+  } catch (error) {
+    if (error instanceof TempJobError) return res.status(error.status).json({ code: error.code, error: error.message });
+    if (error instanceof StoreUnavailableError) return sendDeploymentError(res, error);
+    res.status(502).json({ success: false, error: 'The Drive upload was not confirmed. The local copy is still available.' });
+  } finally {
+    file?.release();
   }
 }));
 
-/**
- * GET /api/system/ytdlp-version
- * Returns the installed yt-dlp version string.
- */
 router.get('/ytdlp-version', async (req, res) => {
   res.json(await inspectYtdlp());
 });

@@ -3,14 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { StoreUnavailableError } from '../services/json-repository.js';
 import { trackWork } from '../services/deployment/drain.js';
 import { Router } from 'express';
-import { existsSync } from 'fs';
-import { unlink, rm } from 'fs/promises';
+import { rm } from 'node:fs/promises';
 import { basename, join } from 'path';
 import { requireAuth } from './auth.js';
-import { downloadFile, zipDirectory, TMP_DIR } from '../services/downloader.js';
+import { downloadFile, isMagnet, zipDirectory } from '../services/downloader.js';
 import { uploadToGDrive, uploadFolderToGDrive, getTodayFolderName } from '../services/gdrive.js';
 import { loadSettings } from '../services/settings.js';
-import { beginTransfer, deleteTransfer, updateTransferStatus, getTransfers } from '../services/store.js';
+import { beginTransfer, deleteTransfer, updateTransferStatus, getTransfers, getTransfer } from '../services/store.js';
+import { tempJobs, TempJobError, verifiedTemporaryPath } from '../services/temp-jobs.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -66,303 +66,224 @@ router.get('/progress', (req, res) => {
  * Aborts the current active transfer for the session.
  */
 router.post('/cancel', (req, res) => {
-  const sessionId = req.session.id;
-  const controller = req.app.locals.activeTransfers?.[sessionId];
-  const { transferId } = req.body;
-
-  // If a specific paused transfer ID is provided, delete it from the store
-  if (transferId) {
-    deleteTransfer(transferId);
+  const active = req.app.locals.activeTransfers[req.session.id];
+  const owner = req.session.user.username;
+  const { transferId } = req.body || {};
+  if (active && (!transferId || active.id === transferId)) {
+    active.controller.abort();
+    return res.json({ success: true, message: 'Transfer cancellation requested.' });
   }
-
-  if (controller) {
-    controller.abort();
-    delete req.app.locals.activeTransfers[sessionId];
-    return res.json({ success: true, message: 'Transfer cancelled.' });
+  const record = transferId && getTransfer(transferId);
+  if (!record || record.owner !== owner) {
+    return res.json({ success: true, message: 'No active transfer to cancel.' });
   }
-
-  // Even if no active download, we may have cleaned a paused transfer above
-  return res.json({ success: true, message: transferId ? 'Paused transfer removed.' : 'No active transfer to cancel.' });
+  if (!['paused_user', 'paused_quota', 'interrupted'].includes(record.status)) {
+    return res.status(409).json({ error: 'This transfer is active in another session.' });
+  }
+  if (record.tempId) tempJobs.mark(record.tempId, 'terminal');
+  deleteTransfer(transferId);
+  return res.json({ success: true, message: 'Transfer cancelled.' });
 });
 
-/**
- * GET /api/transfer/list
- * Returns all active and paused transfers.
- */
 router.get('/list', (req, res) => {
-  res.json(getTransfers());
+  const owner = req.session.user.username;
+  const records = Object.entries(getTransfers()).filter(([, record]) => record.owner === owner);
+  res.json(Object.fromEntries(records.map(([id, { name, status, url, updatedAt, batch, totalBatches, nextBatchIndex, torrentMode, error }]) =>
+    [id, { name, status, url, updatedAt, batch, totalBatches, nextBatchIndex, torrentMode, error }])));
 });
 
-/**
- * POST /api/transfer
- */
+const transferOps = {
+  download: downloadFile,
+  upload: uploadToGDrive,
+  uploadFolder: uploadFolderToGDrive,
+  zip: zipDirectory,
+};
+
 router.post('/', trackWork(async (req, res) => {
-  const { url, format = 'video', quality = 'best', isLive = false, torrentMode, startBatchIndex = 0, uploadToDrive = true, audioLanguage = 'original' } = req.body;
-
-  if (!url || typeof url !== 'string') {
-    return res.status(400).json({ error: 'A valid URL is required.' });
-  }
-
+  const input = req.body || {};
   const sessionId = req.session.id;
-  const transferId = `tr_${Date.now()}_${randomUUID()}`;
-  const settings = loadSettings();
-  beginTransfer(transferId, { url, type: 'download', status: 'initializing', torrentMode: torrentMode || null });
-
-  // Initialize cancellation controller
-  const abortController = new AbortController();
-  req.app.locals.activeTransfers[sessionId] = abortController;
-  const signal = abortController.signal;
-
-  /** Push a progress event to the SSE connection for this session */
-  function sendSSE(event, data) {
-    const client = req.app.locals.sseClients?.[sessionId];
-    if (client) {
-      client.write(`event: ${event}\n`);
-      client.write(`data: ${JSON.stringify(data)}\n\n`);
-    }
+  const owner = req.session.user.username;
+  const active = req.app.locals.activeTransfers;
+  if (active[sessionId]) return res.status(409).json({ error: 'This session already has a transfer in progress.' });
+  const saved = input.resumeId ? getTransfer(input.resumeId) : null;
+  if (input.resumeId && (!saved || saved.owner !== owner || !saved.tempId)) {
+    return res.status(404).json({ error: 'The paused transfer was not found.' });
   }
-
-  let localPath = null;
-  let downloadDir = null;
-  let parentDir = null;
+  if (saved && (!['paused_user', 'paused_quota'].includes(saved.status) || saved.batchState === 'uploading')) {
+    return res.status(409).json({ error: 'The transfer requires review before it can be resumed.' });
+  }
+  const url = saved?.url || input.url;
+  if (!url || typeof url !== 'string') return res.status(400).json({ error: 'A valid URL is required.' });
+  // A corrupt transfer repository must stop the operation before it allocates files.
+  if (!saved) getTransfers();
+  const transferId = saved?.id || `tr_${Date.now()}_${randomUUID()}`;
+  const settings = loadSettings();
+  const torrentMode = saved?.torrentMode || input.torrentMode || settings.torrentMode || 'zip';
+  const uploadToDrive = saved?.uploadToDrive ?? input.uploadToDrive ?? true;
+  const skipZip = uploadToDrive && torrentMode === 'folder';
+  const startBatchIndex = saved?.nextBatchIndex ?? input.startBatchIndex ?? 0;
+  if (!Number.isSafeInteger(startBatchIndex) || startBatchIndex < 0) {
+    return res.status(400).json({ error: 'The starting batch must be a nonnegative integer.' });
+  }
+  const ops = { ...transferOps, ...req.app.locals.transferAdapters };
+  const controller = new AbortController();
+  const { signal } = controller;
+  const sendSSE = (event, data) => {
+    const client = req.app.locals.sseClients?.[sessionId];
+    if (client && !client.destroyed) client.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+  let temp;
+  let release;
+  let artifact;
+  let batchState = saved?.batchState || null;
+  let nextBatchIndex = startBatchIndex;
+  let lastBatchInfo;
+  const pendingBatch = () => {
+    tempJobs.mark(temp.id, 'paused');
+    updateTransferStatus(transferId, 'paused_user', { nextBatchIndex, batchState: 'confirmed' });
+  };
 
   try {
-    // --- Download phase ---
-    sendSSE('status', { phase: 'download', message: 'Starting download…' });
-    updateTransferStatus(transferId, 'downloading');
+    temp = saved ? tempJobs.get(saved.tempId) : tempJobs.create(owner, { reference: transferId });
+    if (!temp || temp.owner !== owner) throw new TempJobError('TEMP_NOT_FOUND', 'The paused transfer files were not found.', 404);
+    release = tempJobs.take(temp.id, true);
+    active[sessionId] = { id: transferId, controller };
+    beginTransfer(transferId, { owner, tempId: temp.id, url, type: 'download', status: 'downloading', torrentMode,
+      uploadToDrive, nextBatchIndex, batchState });
+    tempJobs.mark(temp.id, 'active');
 
-    const defaultTorrentMode = settings.torrentMode || 'zip';
-    const effectiveTorrentMode = torrentMode || defaultTorrentMode;
-    const skipZip = effectiveTorrentMode === 'folder';
+    if (saved?.batchState === 'confirmed') {
+      const previous = join(temp.directory, 'torrent');
+      try {
+        verifiedTemporaryPath(previous, temp.directory);
+        await rm(previous, { recursive: true, force: true });
+      } catch (error) {
+        if (error.code !== 'TEMP_NOT_FOUND') throw error;
+      }
+      batchState = null;
+      updateTransferStatus(transferId, 'downloading', { batchState });
+    }
 
-    let lastBatchInfo = null;
-
-    // onBatchComplete callback for large torrents
-    const onBatchComplete = async (batch) => {
-      sendSSE('status', { phase: 'upload', message: `Uploading batch ${batch.batchIndex + 1}/${batch.totalBatches}…` });
-      updateTransferStatus(transferId, 'uploading', { 
-        batch: batch.batchIndex + 1, 
-        totalBatches: batch.totalBatches,
-        name: batch.name
+    const onBatchComplete = async batch => {
+      verifiedTemporaryPath(batch.dir, temp.directory, { allowRoot: true, tree: true });
+      for (const path of batch.files) verifiedTemporaryPath(path, batch.dir);
+      if (batch.batchIndex !== nextBatchIndex) throw new Error('The downloaded batch does not match the saved transfer.');
+      batchState = 'uploading';
+      updateTransferStatus(transferId, 'uploading', {
+        batch: batch.batchIndex + 1, totalBatches: batch.totalBatches, name: batch.name, batchState,
       });
-
-      lastBatchInfo = await uploadFolderToGDrive(batch.dir, batch.name, ({ uploaded, total, speed, percent, currentFile }) => {
-        sendSSE('progress', {
-          phase: 'upload',
-          uploaded,
-          total,
-          speed,
-          percent: Math.round(percent),
-          label: `Uploading batch ${batch.batchIndex + 1} · ${currentFile}`,
-        });
+      sendSSE('status', { phase: 'upload', message: `Uploading batch ${batch.batchIndex + 1}/${batch.totalBatches}…` });
+      lastBatchInfo = await ops.uploadFolder(batch.dir, batch.name, ({ uploaded, total, speed, percent, currentFile }) => {
+        sendSSE('progress', { phase: 'upload', uploaded, total, speed, percent: Math.round(percent), label: currentFile });
       }, signal, batch.files);
+      nextBatchIndex = batch.batchIndex + 1;
+      batchState = 'confirmed';
+      tempJobs.mark(temp.id, 'paused', { confirmedBatch: nextBatchIndex });
+      updateTransferStatus(transferId, 'uploading', { nextBatchIndex, batchState });
     };
 
-    const downloadResult = await downloadFile(url, format, quality, null, (line) => {
-      sendSSE('progress', { phase: 'download', line });
-    }, signal, isLive, skipZip, onBatchComplete, startBatchIndex, audioLanguage);
-
-    console.log(`🔍 Download result:`, downloadResult);
-    if (downloadResult.completed) {
-      // Large torrent batching finished
+    sendSSE('status', { phase: 'download', message: 'Starting download…' });
+    const download = await ops.download(url, input.format || 'video', input.quality || 'best', null,
+      line => sendSSE('progress', { phase: 'download', line }), signal, input.isLive || false,
+      skipZip, uploadToDrive ? onBatchComplete : null, startBatchIndex, input.audioLanguage || 'original',
+      { outputDir: temp.directory });
+    if (download.completed) {
+      tempJobs.mark(temp.id, 'terminal');
       deleteTransfer(transferId);
-      const result = { 
-        success: true, 
-        fileName: downloadResult.torrentName, 
-        message: 'Torrent batch transfer complete.',
-        folder: lastBatchInfo?.name || 'Drive',
-        webViewLink: lastBatchInfo?.webViewLink || null
-      };
+      const result = { success: true, fileName: download.torrentName, message: 'Torrent batch transfer complete.',
+        folder: lastBatchInfo?.name || 'Drive', webViewLink: lastBatchInfo?.webViewLink || null };
       sendSSE('done', result);
       return res.json(result);
     }
- else if (downloadResult.batchPaused) {
-      // One batch finished, waiting for user to resume next
-      console.log(`✅ Saving transfer as paused_user for resume (nextBatchIndex=${startBatchIndex + 1})`);
-      // Save nextBatchIndex and torrentMode so Resume can re-submit correctly
-      updateTransferStatus(transferId, 'paused_user', {
-        nextBatchIndex: startBatchIndex + 1,
-        torrentMode: effectiveTorrentMode,
-        error: 'Waiting for user to resume next batch'
-      });
-      sendSSE('error', { message: 'Batch complete. Please clear space and click Resume for the next batch.' });
+    if (download.batchPaused) {
+      pendingBatch();
+      sendSSE('status', { phase: 'download', message: 'Batch complete. Resume when ready.' });
       return res.json({ success: true, message: 'Batch paused for user.' });
     }
 
+    let path = typeof download === 'string' ? download : download.zipPath || download.downloadDir;
+    if (!path) throw new Error('The transfer produced no completed file.');
+    let stats = verifiedTemporaryPath(path, temp.directory, { tree: true });
+    const name = typeof download === 'string' || download.zipPath ? basename(path) : download.torrentName || basename(path);
+    if (stats.isDirectory() && !uploadToDrive) {
+      sendSSE('status', { phase: 'download', message: 'Packaging files into ZIP…' });
+      const target = join(temp.directory, name.replace(/[^a-z0-9. _-]/gi, '_') + '.zip');
+      await ops.zip(path, target);
+      path = target;
+      stats = verifiedTemporaryPath(path, temp.directory);
+    }
+    artifact = tempJobs.retain(temp.id, path, stats.isDirectory() ? name : basename(path));
+
     if (!uploadToDrive) {
-      let finalFilePath = null;
-      let finalFileName = '';
-
-      if (typeof downloadResult === 'string') {
-        finalFilePath = downloadResult;
-        finalFileName = basename(downloadResult);
-      } else if (downloadResult.zipPath) {
-        finalFilePath = downloadResult.zipPath;
-        finalFileName = basename(downloadResult.zipPath);
-        if (downloadResult.downloadDir) {
-          await rm(downloadResult.downloadDir, { recursive: true, force: true });
-        }
-      } else if (downloadResult.downloadDir) {
-        sendSSE('status', { phase: 'upload', message: 'Packaging files into ZIP…' });
-        const folderName = downloadResult.torrentName || basename(downloadResult.downloadDir);
-        const zipPath = join(TMP_DIR, `${folderName.replace(/[^a-z0-9. _-]/gi, '_')}_${Date.now()}.zip`);
-        await zipDirectory(downloadResult.downloadDir, zipPath);
-        
-        finalFilePath = zipPath;
-        finalFileName = basename(zipPath);
-
-        if (downloadResult.parentDir) {
-          await rm(downloadResult.parentDir, { recursive: true, force: true });
-        } else {
-          await rm(downloadResult.downloadDir, { recursive: true, force: true });
-        }
-      }
-
       deleteTransfer(transferId);
-      delete req.app.locals.activeTransfers[sessionId];
-
-      const result = {
-        success: true,
-        fileName: finalFileName,
-        downloadUrl: `/api/transfer/file/${encodeURIComponent(finalFileName)}`
-      };
+      const result = { success: true, fileName: artifact.name, downloadUrl: '/api/transfer/file/' + artifact.id };
       sendSSE('done', result);
       return res.json(result);
     }
 
-    if (typeof downloadResult === 'string') {
-      localPath = downloadResult;
-    } else if (downloadResult.zipPath) {
-      localPath = downloadResult.zipPath;
-      downloadDir = downloadResult.downloadDir;
-    } else if (downloadResult.downloadDir) {
-      downloadDir = downloadResult.downloadDir;
-      parentDir = downloadResult.parentDir;
-    }
-
-    // --- Upload phase (for non-batched files) ---
     sendSSE('status', { phase: 'upload', message: 'Uploading to Google Drive…' });
     updateTransferStatus(transferId, 'uploading');
-
-    let fileInfo;
-    if (localPath) {
-      fileInfo = await uploadToGDrive(localPath, ({ uploaded, total, speed, percent }) => {
-        sendSSE('progress', {
-          phase: 'upload',
-          uploaded,
-          total,
-          speed,
-          percent: Math.round(percent),
-          label: `Uploading ${fmtBytes(uploaded)} / ${fmtBytes(total)} · ${fmtSpeed(speed)}`,
-        });
-      }, signal);
-    } else if (downloadDir) {
-      const folderName = downloadResult.torrentName || basename(downloadDir);
-      fileInfo = await uploadFolderToGDrive(downloadDir, folderName, ({ uploaded, total, speed, percent, currentFile }) => {
-        sendSSE('progress', {
-          phase: 'upload',
-          uploaded,
-          total,
-          speed,
-          percent: Math.round(percent),
-          label: `Uploading ${fmtBytes(uploaded)} / ${fmtBytes(total)} · ${currentFile}`,
-        });
-      }, signal);
-    }
-
-    // --- Cleanup ---
-    if (localPath) await unlink(localPath);
-    if (parentDir) await rm(parentDir, { recursive: true, force: true });
-    else if (downloadDir) await rm(downloadDir, { recursive: true, force: true });
-    
-    deleteTransfer(transferId);
-
-    const result = {
-      success: true,
-      fileName: fileInfo.name,
-      driveId: fileInfo.id,
-      folder: `yt2gd/${getTodayFolderName()}`,
-      webViewLink: fileInfo.webViewLink || null,
+    const progress = ({ uploaded, total, speed, percent, currentFile }) => {
+      sendSSE('progress', { phase: 'upload', uploaded, total, speed, percent: Math.round(percent),
+        label: `Uploading ${fmtBytes(uploaded)} / ${fmtBytes(total)} · ${currentFile || fmtSpeed(speed)}` });
     };
-
-    delete req.app.locals.activeTransfers[sessionId];
+    signal.throwIfAborted();
+    const fileInfo = stats.isDirectory()
+      ? await ops.uploadFolder(path, name, progress, signal)
+      : await ops.upload(path, progress, signal);
+    tempJobs.mark(temp.id, 'terminal');
+    deleteTransfer(transferId);
+    const result = { success: true, fileName: fileInfo.name, driveId: fileInfo.id,
+      folder: `yt2gd/${getTodayFolderName()}`, webViewLink: fileInfo.webViewLink || null };
     sendSSE('done', result);
     return res.json(result);
-
-  } catch (err) {
-    if (err instanceof StoreUnavailableError) {
-      sendSSE('error', { message: err.message, code: err.code });
-      throw err;
+  } catch (error) {
+    if (error instanceof StoreUnavailableError) throw error;
+    const text = redactTransportText(error.message);
+    const message = temp ? text.replaceAll(temp.directory, '[temporary files]') : text;
+    if (release) {
+      if (batchState === 'uploading') {
+        tempJobs.mark(temp.id, 'uncertain');
+        updateTransferStatus(transferId, 'interrupted', { error: 'A batch upload was interrupted. Review the Drive files before resuming.' });
+      } else if (artifact) {
+        deleteTransfer(transferId);
+      } else if (isMagnet(url) && skipZip) {
+        tempJobs.mark(temp.id, 'paused');
+        updateTransferStatus(transferId, 'paused_user', { nextBatchIndex, error: message });
+      } else {
+        tempJobs.mark(temp.id, 'terminal');
+        deleteTransfer(transferId);
+      }
     }
-    const message = redactTransportText(err.message);
-    console.error('Transfer failed/cancelled:', message);
-    
-    if (err.message === 'GOOGLE_DRIVE_QUOTA_EXCEEDED') {
-      updateTransferStatus(transferId, 'paused_quota', { error: 'Google Drive Quota Exceeded' });
-    } else {
-      deleteTransfer(transferId);
-    }
-
-    delete req.app.locals.activeTransfers[sessionId];
-
-    if (localPath) {
-      try { await unlink(localPath); } catch (_) {}
-    }
-    if (parentDir) {
-      try { await rm(parentDir, { recursive: true, force: true }); } catch (_) {}
-    } else if (downloadDir) {
-      try { await rm(downloadDir, { recursive: true, force: true }); } catch (_) {}
-    }
-
     sendSSE('error', { message });
-
-    if (!res.headersSent) {
-      return res.status(500).json({ error: message });
-    }
-    return res.end();
+    if (res.headersSent) return res.end();
+    return res.status(error.status || error.statusCode || 500).json({
+      error: message, ...(artifact && !artifact.isDir ? { downloadUrl: '/api/transfer/file/' + artifact.id } : {}),
+    });
   } finally {
-    if (req.app.locals.activeTransfers[sessionId] === abortController) {
-      delete req.app.locals.activeTransfers[sessionId];
-    }
+    if (active[sessionId]?.controller === controller) delete active[sessionId];
+    release?.();
   }
 }));
 
-/**
- * GET /api/transfer/file/:filename
- * Securely serves files from TMP_DIR for direct local download, then unlinks them immediately.
- */
-router.get('/file/:filename', trackWork(async (req, res) => {
-  const { filename } = req.params;
-
-  // Security check: strictly disallow any path traversals
-  if (filename.includes('..') || filename.includes('/') || filename.includes('\\')) {
-    return res.status(403).json({ error: 'Access denied.' });
-  }
-
-  const filePath = join(TMP_DIR, filename);
-
-  if (!existsSync(filePath)) {
-    return res.status(404).json({ error: 'File not found or already downloaded.' });
-  }
-
-  await new Promise(resolve => {
-    res.download(filePath, filename, async (err) => {
-      if (err) {
-        console.error('Error during browser file download:', err.message);
-      }
-
-      // Auto-clean up downloaded file immediately to save local space
-      try {
-        if (existsSync(filePath)) {
-          await unlink(filePath);
-          console.log(`🧹 Cleaned up browser-downloaded file: ${filename}`);
-        }
-      } catch (e) {
-        console.warn(`⚠️ Failed to remove temporary file ${filename}:`, e.message);
-      }
-      resolve();
+router.get('/file/:id', trackWork(async (req, res) => {
+  let file;
+  try {
+    file = tempJobs.openArtifact(req.params.id, req.session.user.username);
+    if (file.isDir) throw new TempJobError('TEMP_NOT_FOUND', 'The requested download is unavailable.', 404);
+    await new Promise(resolve => {
+      res.once('close', resolve);
+      res.download(file.path, file.name, { headers: { 'Cache-Control': 'private, no-store' } }, error => {
+        if (error && !res.headersSent && !res.destroyed) res.status(error.status || 404).json({ error: 'The requested download is unavailable.' });
+        resolve();
+      });
     });
-  });
+  } catch (error) {
+    if (!(error instanceof TempJobError)) throw error;
+    if (!res.headersSent) res.status(error.status).json({ code: error.code, error: error.message });
+  } finally {
+    file?.release();
+  }
 }));
 
 export default router;

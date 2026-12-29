@@ -1,9 +1,10 @@
+import { verifiedTemporaryPath } from './temp-jobs.js';
 import { randomUUID } from 'node:crypto';
 import { withYoutubeCookies } from './cookie-selection.js';
 import { CookieProfileError } from './cookie-profiles.js';
 import { redactTransportText } from './transport-text.js';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, createWriteStream, createReadStream, openSync, writeSync, closeSync, readFileSync, writeFileSync, unlinkSync, rmSync, statSync } from 'fs';
-import { dirname, join, basename, normalize } from 'path';
+import { dirname, join, basename } from 'path';
 import { args as ytdlpArguments } from 'youtube-dl-exec';
 import { spawn } from 'node:child_process';
 import axios from 'axios';
@@ -15,27 +16,12 @@ import { getDiskUsage } from './system_utils.js';
 import { BIN_DIR, TMP_DIR } from './runtime-paths.js';
 
 export { TMP_DIR };
+export const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0';
 
 function ensureTmpDir() {
   if (!existsSync(TMP_DIR)) mkdirSync(TMP_DIR, { recursive: true });
 }
 
-/**
- * Clear the tmp directory to reclaim space.
- */
-export function clearTmp() {
-  console.log(`🧹 Clearing temporary directory: ${TMP_DIR}`);
-  try {
-    if (existsSync(TMP_DIR)) {
-      rmSync(TMP_DIR, { recursive: true, force: true });
-    }
-    ensureTmpDir();
-  } catch (err) {
-    console.warn(`⚠️ Failed to clear tmp directory: ${err.message}`);
-  }
-}
-
-export const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0';
 
 /**
  * Sanitize URL to handle potential markdown links or extra whitespace.
@@ -263,7 +249,7 @@ function isDirectFileUrl(url) {
 /**
  * Detect if a URL is a magnet link.
  */
-function isMagnet(url) {
+export function isMagnet(url) {
   return typeof url === 'string' && url.startsWith('magnet:?');
 }
 
@@ -540,42 +526,36 @@ export async function zipDirectory(sourceDir, outPath) {
  * Download a torrent via magnet link and optionally zip it.
  * Implements batching for large torrents in folder mode.
  */
-export async function downloadTorrent(magnetUrl, onProgress = null, abortSignal = null, skipZip = false, onBatchComplete = null, startBatchIndex = 0) {
+export async function downloadTorrent(magnetUrl, onProgress = null, abortSignal = null, skipZip = false, onBatchComplete = null, startBatchIndex = 0, outputDir = null) {
   const settings = loadSettings();
   const batchLimitBytes = (settings.torrentBatchSizeGB || 12) * 1024 * 1024 * 1024;
 
+  abortSignal?.throwIfAborted();
+  const torrentId = 'torrent';
+  const goal = outputDir || mkdtempSync(join(TMP_DIR, 'torrent-'));
+  const downloadDir = join(goal, torrentId);
+  if (!existsSync(downloadDir)) mkdirSync(downloadDir, { recursive: true });
+  verifiedTemporaryPath(downloadDir, goal);
+
   return new Promise((resolve, reject) => {
-    let client;
-    const safeDestroy = () => {
-      if (client && !client.destroyed) {
-        try {
-          client.destroy();
-        } catch (e) {
-          console.warn('⚠️ Error destroying client:', e.message);
-        }
-      }
+    const client = new WebTorrent();
+    let closing;
+    const close = () => {
+      abortSignal?.removeEventListener('abort', onAbort);
+      closing ??= client.destroyed ? Promise.resolve() : new Promise((done, fail) =>
+        client.destroy(error => error ? fail(error) : done()));
+      return closing;
     };
-    try {
-      client = new WebTorrent();
-    } catch (err) {
-      return reject(err);
-    }
-
-    // Swallow non-fatal peer/UTP errors so they don't crash the process
-    client.on('error', (err) => {
-      const msg = err?.message || '';
-      if (msg.includes('UTP_') || msg.includes('ECONNRESET') || msg.includes('ETIMEDOUT')) {
-        console.warn(`WebTorrent peer warning: ${redactTransportText(msg)}`);
-      } else {
-        console.error(`WebTorrent error: ${redactTransportText(msg)}`);
-        safeDestroy();
-        reject(err);
-      }
+    const fail = async error => {
+      try { await close(); } catch { /* Preserve the original failure. */ }
+      reject(error);
+    };
+    const onAbort = () => { void fail(new Error('Download was cancelled by user.')); };
+    abortSignal?.addEventListener('abort', onAbort, { once: true });
+    client.on('error', error => {
+      const message = error?.message || '';
+      if (!/UTP_|ECONNRESET|ETIMEDOUT/.test(message)) void fail(error);
     });
-
-    const torrentId = `torrent_${Date.now()}`;
-    const downloadDir = join(TMP_DIR, torrentId);
-    if (!existsSync(downloadDir)) mkdirSync(downloadDir, { recursive: true });
 
     client.add(magnetUrl, { path: downloadDir }, async (torrent) => {
       console.log(`🧲 Torrent metadata received: ${torrent.name} (${(torrent.length / 1024 / 1024).toFixed(2)} MB)`);
@@ -593,32 +573,25 @@ export async function downloadTorrent(magnetUrl, onProgress = null, abortSignal 
       if (!skipZip || torrent.length <= batchLimitBytes) {
         torrent.on('download', () => updateProgress(0, 1));
         torrent.on('done', async () => {
-          console.log(`✅ Torrent download complete: ${torrent.name}`);
-          
-          const safeName = (torrent.name || torrentId).replace(/[^a-z0-9. _-]/gi, '_');
-          // If it's a folder-style torrent, the actual files are in a subfolder named torrent.name
-          const actualDataDir = join(downloadDir, torrent.name || '');
-          // If actualDataDir is a file, we use downloadDir as uploadPath to avoid ENOTDIR
-          let uploadPath = downloadDir;
-          if (existsSync(actualDataDir) && statSync(actualDataDir).isDirectory()) {
-            uploadPath = actualDataDir;
-          }
-
-          if (skipZip) {
-            safeDestroy();
-            resolve({ downloadDir: uploadPath, torrentName: torrent.name, parentDir: downloadDir });
-            return;
-          }
-
-          const zipPath = join(TMP_DIR, `${safeName}.zip`);
           try {
-            if (onProgress) onProgress(`Packaging into ZIP...`);
+            await close();
+            const safeName = (torrent.name || torrentId).replace(/[^a-z0-9. _-]/gi, '_');
+            const candidate = join(downloadDir, basename(torrent.name || torrentId));
+            const uploadPath = existsSync(candidate) && verifiedTemporaryPath(candidate, downloadDir).isDirectory()
+              ? candidate : downloadDir;
+            verifiedTemporaryPath(uploadPath, downloadDir, { allowRoot: true, tree: true });
+            abortSignal?.throwIfAborted();
+            if (skipZip) {
+              resolve({ downloadDir: uploadPath, torrentName: torrent.name, parentDir: downloadDir });
+              return;
+            }
+            const zipPath = join(goal, `${safeName}.zip`);
+            onProgress?.('Packaging into ZIP...');
             await zipDirectory(uploadPath, zipPath);
-            safeDestroy();
+            abortSignal?.throwIfAborted();
             resolve({ zipPath, downloadDir, torrentName: torrent.name });
-          } catch (err) {
-            safeDestroy();
-            reject(err);
+          } catch (error) {
+            await fail(error);
           }
         });
       } else {
@@ -651,7 +624,7 @@ export async function downloadTorrent(magnetUrl, onProgress = null, abortSignal 
 
           // 3. Process ONLY the requested batch
           if (startBatchIndex >= batches.length) {
-            safeDestroy();
+            await close();
             resolve({ completed: true, torrentName: tName });
             return;
           }
@@ -738,16 +711,18 @@ export async function downloadTorrent(magnetUrl, onProgress = null, abortSignal 
               const parts = f.path.split(/[/\\]/);
               if (parts.length > 1) {
                 parts[0] = foundDirName;
-                return normalize(join(downloadDir, ...parts));
+                return join(downloadDir, ...parts);
               }
             }
-            return normalize(join(downloadDir, f.path));
+            return join(downloadDir, f.path);
           });
+
+          for (const file of mappedFiles) verifiedTemporaryPath(file, uploadSource);
 
           // **CRITICAL FIX**: Completely destroy the client BEFORE uploading.
           // torrent.pause() is not enough; WebTorrent continues to allocate sparse files 
           // and write pieces in the background, which fills the disk and starves the upload I/O.
-          safeDestroy(); 
+          await close();
           console.log(`🛑 WebTorrent client destroyed to free disk I/O and prevent further allocation.`);
 
           if (onBatchComplete) {
@@ -764,8 +739,8 @@ export async function downloadTorrent(magnetUrl, onProgress = null, abortSignal 
           try {
             if (existsSync(downloadDir)) rmSync(downloadDir, { recursive: true, force: true });
             console.log(`🧹 Cleaned up download directory: ${downloadDir}`);
-          } catch (e) {
-            console.warn(`⚠️ Failed to clean download dir: ${e.message}`);
+          } catch {
+            console.warn('[Torrent] The confirmed batch directory is pending cleanup.');
           }
 
 
@@ -779,27 +754,11 @@ export async function downloadTorrent(magnetUrl, onProgress = null, abortSignal 
           }
 
         } catch (err) {
-          safeDestroy();
-          reject(err);
+          await fail(err);
         }
       }
     });
 
-    client.on('error', (err) => {
-      console.error('WebTorrent error:', redactTransportText(err.message));
-      safeDestroy();
-      reject(err);
-    });
-
-    if (abortSignal) {
-      const onAbort = () => {
-        console.log('🛑 Torrent download aborted.');
-        safeDestroy();
-        reject(new Error('Download was cancelled by user.'));
-      };
-      if (abortSignal.aborted) onAbort();
-      else abortSignal.addEventListener('abort', onAbort);
-    }
   });
 }
 
@@ -807,15 +766,16 @@ export async function downloadTorrent(magnetUrl, onProgress = null, abortSignal 
  * Download a URL using the best method available.
  * For playlists, skips unavailable videos instead of crashing.
  */
-export async function downloadFile(url, format = 'video', quality = 'best', cookiePolicy = null, onProgress = null, abortSignal = null, isLive = false, skipZip = false, onBatchComplete = null, startBatchIndex = 0, audioLanguage = 'original') {
+export async function downloadFile(url, format = 'video', quality = 'best', cookiePolicy = null, onProgress = null, abortSignal = null, isLive = false, skipZip = false, onBatchComplete = null, startBatchIndex = 0, audioLanguage = 'original', { outputDir } = {}) {
   ensureTmpDir();
+  const directory = outputDir || mkdtempSync(join(TMP_DIR, 'transfer-'));
 
   const clean = cleanUrl(url);
   const isDirect = isDirectFileUrl(clean);
   const isMag = isMagnet(url);
 
   if (isMag) {
-    return await downloadTorrent(url, onProgress, abortSignal, skipZip, onBatchComplete, startBatchIndex);
+    return await downloadTorrent(url, onProgress, abortSignal, skipZip, onBatchComplete, startBatchIndex, directory);
   }
 
   const d = new Date();
@@ -825,7 +785,7 @@ export async function downloadFile(url, format = 'video', quality = 'best', cook
   const s = d.getSeconds().toString().padStart(2, '0');
   const baseName = `${day}${h}${m}${s}-${randomUUID().slice(0, 8)}`;
 
-  const localPath = join(TMP_DIR, `${baseName}.tmp`);
+  const localPath = join(directory, `${baseName}.tmp`);
 
   if (isDirect) {
     // High-speed parallel path for direct media URLs
@@ -837,7 +797,7 @@ export async function downloadFile(url, format = 'video', quality = 'best', cook
   }
 
   // yt-dlp path for ANY supported site (not just YouTube)
-  const outputTemplate = join(TMP_DIR, `${baseName} - %(channel)s - %(title)s.%(ext)s`);
+  const outputTemplate = join(directory, `${baseName} - %(channel)s - %(title)s.%(ext)s`);
   const isPlaylistUrl = clean.includes('list=');
   const options = buildYtdlpOptions({
     output: outputTemplate,
@@ -850,7 +810,7 @@ export async function downloadFile(url, format = 'video', quality = 'best', cook
 
 
   const finalizeFiles = async () => {
-    const files = readdirSync(TMP_DIR).filter(f => f.startsWith(`${baseName} - `));
+    const files = readdirSync(directory).filter(f => f.startsWith(`${baseName} - `));
 
     if (!files.length) throw new Error('Download finished but no output file found.');
 
@@ -859,13 +819,13 @@ export async function downloadFile(url, format = 'video', quality = 'best', cook
       console.log(`📂 Playlist detected: ${files.length} videos downloaded`);
 
       const playlistFolderId = `playlist_${Date.now()}`;
-      const playlistDir = join(TMP_DIR, playlistFolderId);
+      const playlistDir = join(directory, playlistFolderId);
 
       if (!existsSync(playlistDir)) mkdirSync(playlistDir, { recursive: true });
 
       // Move all files into the playlist folder
       for (const file of files) {
-        const srcPath = join(TMP_DIR, file);
+        const srcPath = join(directory, file);
         const destPath = join(playlistDir, file);
         try {
           const fs = await import('fs/promises');
@@ -888,13 +848,13 @@ export async function downloadFile(url, format = 'video', quality = 'best', cook
       };
     }
 
-    return join(TMP_DIR, files[0]);
+    return join(directory, files[0]);
   };
 
   try {
     await runYtdlpExec(clean, options, {
       abortSignal, onProgress, cookiePolicy,
-      canRotate: () => !readdirSync(TMP_DIR).some(name => name.startsWith(`${baseName} - `) && !name.endsWith('.part')),
+      canRotate: () => !readdirSync(directory).some(name => name.startsWith(`${baseName} - `) && !name.endsWith('.part')),
     });
     return await finalizeFiles();
   } catch (err) {
@@ -908,7 +868,7 @@ export async function downloadFile(url, format = 'video', quality = 'best', cook
       return await downloader.download();
     }
     // Partial playlist downloads should still be organized/uploaded instead of crashing
-    const files = readdirSync(TMP_DIR).filter(f => f.startsWith(`${baseName} - `));
+    const files = readdirSync(directory).filter(f => f.startsWith(`${baseName} - `));
     if (files.length > 0) {
       console.warn(`⚠️ yt-dlp exited with an error, but ${files.length} files were downloaded successfully. Continuing. Error:`, cleanYtdlpError(err));
       return await finalizeFiles();

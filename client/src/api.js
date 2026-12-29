@@ -54,7 +54,7 @@ export const api = {
   me: () => request('GET', '/auth/me'),
   getSettings: () => request('GET', '/auth/settings'),
   saveSettings: (data) => request('POST', '/auth/settings', data),
-  transfer: (url, format, quality, isLive, torrentMode, startBatchIndex = 0, uploadToDrive = true, audioLanguage = 'original') => request('POST', '/transfer', { url, format, quality, isLive, torrentMode, startBatchIndex, uploadToDrive, audioLanguage }),
+  transfer: (url, format, quality, isLive, torrentMode, startBatchIndex = 0, uploadToDrive = true, audioLanguage = 'original', resumeId = null) => request('POST', '/transfer', { url, format, quality, isLive, torrentMode, startBatchIndex, uploadToDrive, audioLanguage, resumeId }),
   cancelTransfer: (transferId = null) => request('POST', '/transfer/cancel', transferId ? { transferId } : null),
   getInfo: () => request('GET', '/auth/info'),
   cookieProfiles: {
@@ -79,7 +79,7 @@ export const api = {
   getTransferList: () => request('GET', '/transfer/list'),
   getSystemStatus: () => request('GET', '/system/status'),
   clearTmp: () => request('POST', '/system/clear-tmp'),
-  uploadFiles: (targetName) => request('POST', '/system/upload-files', { targetName }),
+  uploadFiles: (artifactId) => request('POST', '/system/upload-files', { artifactId }),
   getYtdlpVersion: () => request('GET', '/system/ytdlp-version'),
   updateYtdlp: () => request('POST', '/system/update-ytdlp'),
   restoreYtdlp: () => request('POST', '/system/restore-ytdlp'),

@@ -234,6 +234,7 @@ export async function renderDashboard(username, onNavigate) {
             <span>💾 System Status</span>
             <button id="clear-tmp-btn" class="btn btn-ghost" style="padding:4px 10px; font-size:0.75rem; color:var(--error);">Clear Tmp</button>
           </div>
+          <p id="tmp-cleanup-result" class="hint" role="status"></p>
           <div id="system-status-container">
             <div class="file-meta">Loading...</div>
           </div>
@@ -297,6 +298,7 @@ export async function renderDashboard(username, onNavigate) {
           resume.addEventListener('click', () => {
             const field = document.getElementById('file-url');
             field.value = transfer.url || '';
+            field.dataset.resumeId = id;
             field.dataset.startBatch = transfer.nextBatchIndex || 0;
             const mode = document.getElementById('torrent-mode');
             if (mode && transfer.torrentMode) mode.value = transfer.torrentMode;
@@ -335,7 +337,7 @@ export async function renderDashboard(username, onNavigate) {
   async function refreshSystemStatus() {
     try {
       const data = await api.getSystemStatus();
-      const heading = element('div', { className: 'file-meta', text: `Tmp folder: ${fmtSize(data.tmp.size)}` });
+      const heading = element('div', { className: 'file-meta', text: `Available downloads · ${fmtSize(data.tmp.size)}` });
       const items = element('div', { style: 'display:flex;flex-direction:column;gap:8px;margin-top:12px' });
       if (!data.tmp.contents.length) {
         items.append(element('div', { className: 'file-meta', style: 'color:var(--text-muted)', text: '(empty)' }));
@@ -354,7 +356,7 @@ export async function renderDashboard(username, onNavigate) {
           upload.disabled = true;
           upload.textContent = 'Uploading...';
           try {
-            const res = await api.uploadFiles(file.name);
+            const res = await api.uploadFiles(file.id);
             alert(`✅ ${res.message || 'Upload complete!'}`);
             await refreshSystemStatus();
           } catch (err) {
@@ -363,7 +365,16 @@ export async function renderDashboard(username, onNavigate) {
             upload.textContent = 'Upload';
           }
         });
-        row.append(info, upload);
+        const fileActions = element('div', { style: 'display:flex;gap:8px' });
+        const href = safeDownloadUrl(file.downloadUrl);
+        if (href) {
+          const link = element('a', { className: 'btn btn-ghost', text: 'Download' });
+          link.href = href;
+          link.download = '';
+          fileActions.append(link);
+        }
+        if (file.id) fileActions.append(upload);
+        row.append(info, fileActions);
         items.append(row);
       }
       systemContainer.replaceChildren(diskUsage(data.disk, fmtSize), heading, items);
@@ -380,10 +391,12 @@ export async function renderDashboard(username, onNavigate) {
     btn.disabled = true;
     btn.textContent = 'Clearing...';
     try {
-      await api.clearTmp();
+      const cleanup = await api.clearTmp();
+      document.getElementById('tmp-cleanup-result').textContent =
+        `Removed ${cleanup.removed} · Protected ${cleanup.protected} · Failed ${cleanup.failed}`;
       await refreshSystemStatus();
     } catch (err) {
-      console.error('Failed to clear tmp:', err);
+      document.getElementById('tmp-cleanup-result').textContent = err.message;
     }
     btn.disabled = false;
     btn.textContent = 'Clear Tmp';
@@ -469,6 +482,8 @@ export async function renderDashboard(username, onNavigate) {
       const manualBatch = parseInt(document.getElementById('torrent-start-batch')?.value || '1', 10);
       startBatchIndex = Math.max(0, manualBatch - 1);
     }
+    const resumeId = fileUrlInput.dataset.resumeId;
+    delete fileUrlInput.dataset.resumeId;
     delete fileUrlInput.dataset.startBatch;
 
     // Reset UI
@@ -604,7 +619,7 @@ export async function renderDashboard(username, onNavigate) {
 
     // Now fire the actual request (non-blocking — progress comes through SSE)
     try {
-      await api.transfer(url, format, quality, isLive, torrentMode, startBatchIndex, uploadToDrive, audioLanguage);
+      await api.transfer(url, format, quality, isLive, torrentMode, startBatchIndex, uploadToDrive, audioLanguage, resumeId);
     } catch (err) {
       if (!transferComplete) {
         activeTransfer = false;

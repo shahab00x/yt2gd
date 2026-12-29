@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
-import { join } from 'node:path';
-import { downloadWithMetadata, TMP_DIR } from '../downloader.js';
+import { statSync } from 'node:fs';
+import { tempJobs, verifiedTemporaryPath } from '../temp-jobs.js';
+import { downloadWithMetadata } from '../downloader.js';
 import { fetchSourceListing, fetchUploadDate } from '../bastyon/monitor.js';
 import { createWatcherRunner, createWatcherTicker, WatcherRunError } from '../watchers/runner.js';
 import { buildRemoteFileName, countFolderFiles, planDriveSelection } from './helpers.js';
@@ -139,21 +139,22 @@ export function runWatcherCheck(id, {
       return;
     }
 
-    const scratch = join(TMP_DIR, 'gdrive-auto');
-    mkdirSync(scratch, { recursive: true });
     for (const candidate of plan.candidates) {
       const job = { ...candidate, destinationId: folder.id };
       const current = check();
-      const directory = mkdtempSync(join(scratch, `${job.videoId}-`));
+      const temp = tempJobs.create('drive:' + id, { kind: 'drive', reference: job.id });
+      const directory = temp.directory;
+      const release = tempJobs.take(temp.id, true);
       let dispatched = false;
       let keepFile = false;
       try {
-        storeJob(job.id, { phase: 'downloading', destinationId: folder.id, configVersion: current.configVersion, localDir: directory, folderParentId: folder.parentId || current.driveFolderParentId });
+        storeJob(job.id, { phase: 'downloading', destinationId: folder.id, configVersion: current.configVersion, localDir: directory, tempId: temp.id, folderParentId: folder.parentId || current.driveFolderParentId });
         const meta = await downloadVideo(job.url, {
           format: current.format, quality: current.quality, audioLanguage: current.audioLanguage,
           cookiePolicy: { ids: current.cookieProfileIds, preferred: job.profileId },
           onProfile: profileId => storeJob(job.id, { profileId }), abortSignal: signal, outputDir: directory,
         });
+        verifiedTemporaryPath(meta.filePath, directory);
         const name = buildRemoteFileName(job.videoId, meta.filePath);
         const size = statSync(meta.filePath).size;
         storeJob(job.id, { phase: 'uploading', fileName: name, fileSize: size });
@@ -172,6 +173,7 @@ export function runWatcherCheck(id, {
           throw err;
         }
         if (err.code === 'WATCHER_STALE') {
+          keepFile = dispatched;
           storeJob(job.id, { phase: dispatched ? 'review' : 'pending', reviewFrom: dispatched ? 'uploading' : null, errorCode: dispatched ? 'DESTINATION_CHANGED' : null }, { receipt: true });
           throw err;
         }
@@ -194,12 +196,15 @@ export function runWatcherCheck(id, {
         }
         if (quotaRejected) break;
       } finally {
-        if (!keepFile) {
-          const completed = watchers.findJob(id, job.videoId, job.sourceRevision);
-          if (completed?.phase === 'succeeded') repairWatcherCleanup(watchers, id, completed);
+        try {
+          if (keepFile) tempJobs.mark(temp.id, 'uncertain');
           else {
-            try { rmSync(directory, { recursive: true, force: true }); } catch { /* Retain upload outcome. */ }
+            const completed = watchers.findJob(id, job.videoId, job.sourceRevision);
+            if (completed?.phase === 'succeeded') repairWatcherCleanup(watchers, id, completed);
+            else tempJobs.mark(temp.id, 'terminal');
           }
+        } finally {
+          release();
         }
       }
     }

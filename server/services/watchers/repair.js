@@ -1,3 +1,4 @@
+import { tempJobs } from '../temp-jobs.js';
 import { lstatSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { TMP_DIR } from '../runtime-paths.js';
@@ -29,6 +30,13 @@ function removeOwned(root, path, recursive = false) {
 
 export function cleanupDelivery(job, draft) {
   if (job.phase !== 'succeeded') return false;
+  if (job.tempId) {
+    const temp = tempJobs.get(job.tempId);
+    if (!temp) return true;
+    if (temp.kind !== 'drive' || temp.owner !== 'drive:' + job.watcherId || temp.reference !== job.id) return false;
+    tempJobs.mark(temp.id, 'terminal');
+    return true;
+  }
   if (job.localDir) return removeOwned(driveScratch, job.localDir, true);
   const paths = new Set([...(job.cleanupPaths || []), ...(draft?.filePath ? [draft.filePath] : [])]);
   let complete = true;
@@ -57,7 +65,7 @@ export function repairWatcherCleanup(store, watcherId, job) {
   mirrorDraft(job, draft);
   if (job.cleanupPending && cleanupDelivery(job, draft)) {
     return store.mutateWatcher(watcherId, watcher => transitionJob(watcher.jobs[job.id], {
-      cleanupPending: false, cleanupPaths: [], localDir: null,
+      cleanupPending: false, cleanupPaths: [], localDir: null, tempId: null,
     })).jobs[job.id];
   }
   return job;
