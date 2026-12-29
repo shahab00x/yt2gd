@@ -1,3 +1,4 @@
+import { installYtdlp, isBinaryUpdateLocked, restoreYtdlp } from './services/binary-updater.js';
 import { prepareCookieProfiles } from './services/cookie-profiles.js';
 import { repairDelivery } from './services/watchers/repair.js';
 import { mkdirSync } from 'node:fs';
@@ -6,7 +7,7 @@ import { retryDueDrafts } from './services/bastyon/publisher.js';
 import { startWatcherScheduler } from './services/bastyon/scheduler.js';
 import { startGdriveWatcherScheduler } from './services/gdrive-auto/scheduler.js';
 
-import { CODE_ROOT, INSTALL_ROOT, DATA_DIR, DRIVE_DATA_DIR, TMP_DIR, LEGACY_SETTINGS_PATH, DEPLOYMENT_HOME } from './services/runtime-paths.js';
+import { INSTALL_ROOT, DATA_DIR, DRIVE_DATA_DIR, TMP_DIR, LEGACY_SETTINGS_PATH, DEPLOYMENT_HOME } from './services/runtime-paths.js';
 import { migrateLegacySettings } from './services/settings.js';
 import { prepareTransfers } from './services/store.js';
 import { prepareAccounts } from './services/bastyon/accounts.js';
@@ -42,9 +43,9 @@ const activate = createActivation({
 });
 
 const deployment = createDeployment({
-  repo: INSTALL_ROOT, journal, run, managed, stage, activate, binaryBusy: () => binaryUpdating,
+  repo: INSTALL_ROOT, journal, run, managed, stage, activate, binaryBusy: () => binaryUpdating || isBinaryUpdateLocked(),
 });
-async function updateBinary() {
+async function updateBinary({ restore = false } = {}) {
   if (binaryUpdating || deployment.busy()) {
     throw new DeploymentError(409, 'DEPLOYMENT_BUSY', 'A system update is already running.');
   }
@@ -52,7 +53,7 @@ async function updateBinary() {
   if (!leave) throw new DeploymentError(503, 'DEPLOYMENT_PAUSED', 'Application writes are paused during deployment.');
   binaryUpdating = true;
   try {
-    await run('node', ['scripts/download-yt-dlp.js', '--force'], { cwd: CODE_ROOT, timeout: 120_000 });
+    return await (restore ? restoreYtdlp() : installYtdlp());
   } finally {
     binaryUpdating = false;
     leave();

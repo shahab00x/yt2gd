@@ -82,6 +82,7 @@ export const api = {
   uploadFiles: (targetName) => request('POST', '/system/upload-files', { targetName }),
   getYtdlpVersion: () => request('GET', '/system/ytdlp-version'),
   updateYtdlp: () => request('POST', '/system/update-ytdlp'),
+  restoreYtdlp: () => request('POST', '/system/restore-ytdlp'),
   getCommits: () => request('GET', '/system/commits'),
   getAppOperation: (signal) => request('GET', '/system/app-operation', null, { signal, cache: 'no-store' }),
   updateApp: () => request('POST', '/system/update-app', null, {

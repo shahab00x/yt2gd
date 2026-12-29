@@ -1,0 +1,17 @@
+{
+  "version": "2026.12.12",
+  "assets": {
+    "unix": {
+      "name": "yt-dlp",
+      "sha256": "64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf"
+    },
+    "win32-x64": {
+      "name": "yt-dlp.exe",
+      "sha256": "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6"
+    },
+    "win32-arm64": {
+      "name": "yt-dlp_arm64.exe",
+      "sha256": "3d672ebda85418e572033f6239c9f93f1c93b0db4f85460a84e62333e3e2a229"
+    }
+  }
+}

@@ -2,13 +2,12 @@ import { trackWork } from '../services/deployment/drain.js';
 import { Router } from 'express';
 import { existsSync, statSync, readdirSync } from 'fs';
 import { join } from 'path';
-import { execFile } from 'child_process';
 import { requireAuth } from './auth.js';
 import { TMP_DIR, clearTmp } from '../services/downloader.js';
 import { getDiskUsage, getDirSize } from '../services/system_utils.js';
 import { uploadFolderToGDrive } from '../services/gdrive.js';
 
-import { BIN_DIR } from '../services/runtime-paths.js';
+import { BinaryUpdateError, inspectYtdlp } from '../services/binary-updater.js';
 import { loadSettings } from '../services/settings.js';
 import { StoreUnavailableError } from '../services/json-repository.js';
 import { canDeploy } from '../services/deployment/deployment.js';
@@ -123,33 +122,25 @@ router.post('/upload-files', trackWork(async (req, res) => {
  * GET /api/system/ytdlp-version
  * Returns the installed yt-dlp version string.
  */
-router.get('/ytdlp-version', (req, res) => {
-  const binName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
-  const localBin = join(BIN_DIR, binName);
+router.get('/ytdlp-version', async (req, res) => {
+  res.json(await inspectYtdlp());
+});
 
-  const executable = existsSync(localBin) ? localBin : 'yt-dlp';
-
-  execFile(executable, ['--version'], (error, stdout, stderr) => {
-    if (error) {
-      console.warn(`Failed to get yt-dlp version: ${stderr || error.message}`);
-      return res.json({ success: false, version: 'Not Installed / Error' });
+for (const [path, restore] of [['/update-ytdlp', false], ['/restore-ytdlp', true]]) {
+  router.post(path, async (req, res) => {
+    try {
+      const result = await req.app.locals.updateBinary({ restore });
+      const message = restore ? 'Previous yt-dlp version restored.'
+        : result?.changed === false ? 'The pinned yt-dlp version is already installed.' : 'Pinned yt-dlp version installed.';
+      res.json({ success: true, message, ...result });
+    } catch (err) {
+      if (err instanceof BinaryUpdateError) {
+        return res.status(err.status).json({ success: false, error: err.message, code: err.code });
+      }
+      sendDeploymentError(res, err);
     }
-    res.json({ success: true, version: stdout.trim() });
   });
-});
-
-/**
- * POST /api/system/update-ytdlp
- * Triggers the download-yt-dlp.js script with --force to update yt-dlp.
- */
-router.post('/update-ytdlp', async (req, res) => {
-  try {
-    await req.app.locals.updateBinary();
-    res.json({ success: true, message: 'yt-dlp updated successfully.' });
-  } catch (err) {
-    sendDeploymentError(res, err);
-  }
-});
+}
 
 function operator(req) {
   return canDeploy(req.session.user.username, loadSettings().users || []);

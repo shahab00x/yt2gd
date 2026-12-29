@@ -109,7 +109,7 @@ export function renderSettings(username, onNavigate) {
         <div class="card fade-up" style="animation-delay:0.2s;">
           <div class="card-title">🚀 yt-dlp Engine</div>
           <p style="color:var(--text-secondary); font-size:0.9rem; margin-bottom:16px;">
-            View the currently installed yt-dlp version and trigger manual updates to the latest nightly build.
+            Install the verified yt-dlp release pinned to this application, or restore the previous local version.
           </p>
 
           <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:16px;">
@@ -121,6 +121,7 @@ export function renderSettings(username, onNavigate) {
             <button id="ytdlp-update-btn" class="btn btn-ghost">⚡ Update yt-dlp</button>
           </div>
 
+          <button id="ytdlp-restore-btn" class="btn btn-ghost" hidden>Restore previous version</button>
           <div id="ytdlp-update-result" style="margin-top:12px; display:none;"></div>
         </div>
 
@@ -228,10 +229,30 @@ export function renderSettings(username, onNavigate) {
   const ytdlpVersionBadge = document.getElementById('ytdlp-version-badge');
   const ytdlpUpdateBtn = document.getElementById('ytdlp-update-btn');
   const ytdlpUpdateResult = document.getElementById('ytdlp-update-result');
+  const ytdlpRestoreBtn = document.getElementById('ytdlp-restore-btn');
+
+  ytdlpRestoreBtn.addEventListener('click', async () => {
+    if (!confirm(ytdlpRestoreBtn.textContent + '?')) return;
+    ytdlpRestoreBtn.disabled = true;
+    try {
+      const result = await api.restoreYtdlp();
+      ytdlpUpdateResult.className = 'alert alert-success';
+      ytdlpUpdateResult.textContent = result.message;
+      await loadYtdlpVersion();
+    } catch (error) {
+      ytdlpUpdateResult.className = 'alert alert-error';
+      ytdlpUpdateResult.textContent = error.message;
+    } finally {
+      ytdlpUpdateResult.style.display = 'flex';
+      ytdlpRestoreBtn.disabled = false;
+    }
+  });
 
   async function loadYtdlpVersion() {
     try {
       const data = await api.getYtdlpVersion();
+      ytdlpRestoreBtn.hidden = !data.previousVersion;
+      if (data.previousVersion) ytdlpRestoreBtn.textContent = 'Restore ' + data.previousVersion;
       if (data.success) {
         ytdlpVersionBadge.textContent = data.version;
         ytdlpVersionBadge.className = 'badge badge-success';
