@@ -17,6 +17,7 @@ process.env.YT2GD_RUNTIME_ROOT = DATA_DIR;
 
 const watchers = await import('./watchers.js');
 const { runWatcherCheck } = await import('./scheduler.js');
+const { driveJobProperties } = await import('./identity.js');
 
 const WATCHERS_FILE = join(DATA_DIR, 'gdrive-watchers.json');
 let seq = 0;
@@ -71,6 +72,7 @@ function makeDeps({
   fetchDateImpl = null,
   pruneImpl = null,
   ensureFolderImpl = null,
+  listFolderFilesImpl = null,
 } = {}) {
   const calls = { downloads: [], uploads: [], dates: [], prunes: [], lists: 0 };
   let fileCounter = 0;
@@ -94,13 +96,14 @@ function makeDeps({
       if (ensureFolderImpl) return ensureFolderImpl(drive, folderName);
       return { id: 'folder-1', name: folderName, webViewLink: 'https://drive.example/folder-1' };
     },
+    readFolder: async (_, id, parentId) => ({ id, parentId: parentId || 'fixture-parent' }),
     listFolderFiles: async () => {
       calls.lists += 1;
-      return existingFiles;
+      return listFolderFilesImpl ? listFolderFilesImpl() : existingFiles;
     },
-    uploadFile: async (drive, filePath, folderId, remoteName) => {
-      calls.uploads.push({ drive, filePath, folderId, remoteName });
-      if (uploadImpl) return uploadImpl({ drive, filePath, folderId, remoteName });
+    uploadFile: async (drive, filePath, folderId, remoteName, _progress, _signal, options) => {
+      calls.uploads.push({ drive, filePath, folderId, remoteName, options });
+      if (uploadImpl) return uploadImpl({ drive, filePath, folderId, remoteName, options });
       fileCounter += 1;
       return { id: `uploaded-file-${fileCounter}`, name: remoteName, webViewLink: 'https://drive.example/file' };
     },
@@ -345,7 +348,8 @@ test('an already-present candidate does not trigger Drive retention', async () =
   const { deps, calls } = makeDeps({
     entries: [entry(A, 100)],
     existingFiles: [
-      { id: 'media', name: `${A} - original.mp4`, mimeType: 'video/mp4' },
+      { id: 'media', name: `${A} - original.mp4`, mimeType: 'video/mp4', trashed: false,
+        parents: ['folder-1'], appProperties: driveJobProperties(watchers.findJob(w.id, A, 1)) },
       { id: 'outside', name: 'Budget.pdf', mimeType: 'application/pdf' },
     ],
   });
@@ -435,4 +439,77 @@ test('a late Drive receipt after reset is recorded against the original job only
   assert.equal(watchers.findJob(w.id, B, 1).fileId, 'late-fixture-file');
   assert.deepEqual(watchers.getWatcher(w.id).seenVideoIds, []);
   assert.equal(watchers.findJob(w.id, B), null);
+});
+
+test('a lost Drive upload response reconciles a property-bound receipt without another create', async () => {
+  const w = makeWatcher({ initialMode: 'future' });
+  watchers.markSeeded(w.id, [A]);
+  const files = [];
+  const { deps, calls } = makeDeps({
+    entries: [entry(A, 200), entry(B, 300)],
+    listFolderFilesImpl: () => files,
+    uploadImpl: async ({ folderId, remoteName, options }) => {
+      files.push({
+        id: 'committed-before-disconnect', name: remoteName, parents: [folderId],
+        mimeType: 'video/mp4', trashed: false, appProperties: options.appProperties,
+      });
+      throw new Error('connection interrupted');
+    },
+  });
+  const result = await runWatcherCheck(w.id, deps);
+  assert.equal(result.uploaded[0].fileId, 'committed-before-disconnect');
+  assert.equal(watchers.findJob(w.id, B).phase, 'succeeded');
+  await runWatcherCheck(w.id, deps);
+  assert.equal(calls.uploads.length, 1);
+});
+
+test('an ambiguous response with no matching property stays held and cannot resend', async () => {
+  const w = makeWatcher();
+  watchers.markSeeded(w.id, [A]);
+  const { deps, calls } = makeDeps({
+    entries: [entry(A, 200), entry(B, 300)],
+    existingFiles: [{ id: 'foreign', name: `${B} - lookalike.mp4` }],
+    uploadImpl: async () => { throw new Error('connection interrupted'); },
+  });
+  const result = await runWatcherCheck(w.id, deps);
+  assert.equal(result.failed.length, 1);
+  assert.equal(watchers.findJob(w.id, B).phase, 'review');
+  await runWatcherCheck(w.id, deps);
+  assert.equal(calls.uploads.length, 1);
+});
+
+test('explicit replacement binds a distinct folder and retains the old destination and job audit', async () => {
+  const { default: router } = await import('../../routes/gdrive-watchers.js');
+  const w = makeWatcher();
+  watchers.setDriveFolder(w.id, { id: 'old-folder', parentId: 'auto-root', name: w.folderName });
+  watchers.markSeeded(w.id, [A]);
+  watchers.logUpload(w.id, { videoId: A, fileId: 'previous-media' });
+  let created = 0;
+  const driveDestination = {
+    connect: () => ({}),
+    create: async (_, name, { beforeWrite }) => {
+      beforeWrite();
+      created++;
+      return { id: 'new-folder', name, parentId: 'auto-root' };
+    },
+  };
+  const request = body => new Promise((resolve, reject) => {
+    router.handle({
+      method: 'POST', url: `/${w.id}/destination`, headers: {}, body,
+      session: { user: { username: 'fixture' } }, app: { locals: { driveDestination } },
+    }, {
+      statusCode: 200,
+      status(code) { this.statusCode = code; return this; },
+      json(response) { resolve({ status: this.statusCode, response }); },
+    }, err => reject(err || new Error('Route did not respond')));
+  });
+  assert.equal((await request({ action: 'create', configVersion: 2 })).status, 409);
+  assert.equal(created, 0);
+  assert.equal((await request({ action: 'create', configVersion: 1 })).status, 200);
+  const updated = watchers.getWatcher(w.id);
+  assert.equal(updated.driveFolderId, 'new-folder');
+  assert.equal(updated.driveFolderParentId, 'auto-root');
+  assert.equal(updated.destinationHistory[0].fileId, 'old-folder');
+  assert.equal(watchers.findJob(w.id, A).destinationId, 'old-folder');
+  assert.equal(created, 1);
 });

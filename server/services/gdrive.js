@@ -63,7 +63,7 @@ export function getDriveClient() {
  * @param {string|null} parentId - Parent folder ID, or null for root.
  * @returns {Promise<string>} - The folder ID.
  */
-async function findOrCreateFolder(drive, name, parentId = null, beforeWrite = () => {}) {
+async function findOrCreateFolder(drive, name, parentId = null) {
   const safeName = escapeDriveQueryValue(name);
   const query = [
     `name = '${safeName}'`,
@@ -88,7 +88,6 @@ async function findOrCreateFolder(drive, name, parentId = null, beforeWrite = ()
     mimeType: 'application/vnd.google-apps.folder',
     parents: parentId ? [parentId] : []
   };
-  beforeWrite();
   const created = await drive.files.create({
     requestBody: folderMeta,
     fields: 'id'
@@ -149,7 +148,6 @@ async function withRetry(fn, maxRetries = 3, initialDelay = 1000) {
       return await fn(i); // Pass the attempt index if needed
     } catch (err) {
       lastError = err;
-      if (err.code === 'WATCHER_STALE') throw err;
       const isQuotaError = err.errors && err.errors.some(e => e.reason === 'storageQuotaExceeded' || e.message?.toLowerCase().includes('quota exceeded'));
       if (isQuotaError) throw err; // Don't retry quota errors
       
@@ -163,46 +161,87 @@ async function withRetry(fn, maxRetries = 3, initialDelay = 1000) {
   throw lastError;
 }
 
-/**
- * Ensure the fixed auto-upload folder path for one watcher:
- *   yt2gd/auto-uploaded/<folderName>
- * Returns { id, name, parentId, webViewLink }.
- */
-export async function ensureAutoUploadFolder(drive, folderName, { beforeWrite } = {}) {
-  const safeName = sanitizeDriveFolderName(folderName);
-  if (!safeName) throw new Error('Watcher name cannot be used as a Drive folder name.');
-  const rootFolderId = await findOrCreateFolder(drive, 'yt2gd', null, beforeWrite);
-  const autoFolderId = await findOrCreateFolder(drive, 'auto-uploaded', rootFolderId, beforeWrite);
-  const folderId = await findOrCreateFolder(drive, safeName, autoFolderId, beforeWrite);
-  return {
-    id: folderId,
-    name: safeName,
-    parentId: autoFolderId,
-    webViewLink: `https://drive.google.com/drive/folders/${folderId}`,
-  };
+const folderMime = 'application/vnd.google-apps.folder';
+const driveFields = 'id, name, mimeType, size, createdTime, modifiedTime, webViewLink, parents, trashed, appProperties';
+
+function driveError(code, message, statusCode = 409) {
+  return Object.assign(new Error(message), { code, statusCode });
 }
 
-/**
- * List every file (including trashed=false filter) under a Drive folder,
- * following pagination. Returns folders too so callers can count only files.
- */
-export async function listDriveFolderFiles(drive, folderId) {
-  if (!folderId) return [];
+async function completeDriveList(drive, query) {
   const files = [];
+  const observed = new Set();
   let pageToken;
   do {
-    const res = await drive.files.list({
-      q: `'${escapeDriveQueryValue(folderId)}' in parents and trashed = false`,
-      fields: 'nextPageToken, files(id, name, mimeType, size, createdTime, modifiedTime, webViewLink, trashed)',
-      pageSize: 1000,
-      pageToken,
-      orderBy: 'createdTime desc',
-      spaces: 'drive',
+    const { data } = await drive.files.list({
+      ...query, pageToken, pageSize: 1000, spaces: 'drive',
+      fields: `nextPageToken, incompleteSearch, files(${driveFields})`,
     });
-    files.push(...(res.data.files || []));
-    pageToken = res.data.nextPageToken;
+    if (!Array.isArray(data?.files) || data.incompleteSearch ||
+        (data.nextPageToken != null && typeof data.nextPageToken !== 'string') ||
+        (data.nextPageToken && observed.has(data.nextPageToken))) {
+      throw driveError('DRIVE_LIST_INCOMPLETE', 'Drive returned an incomplete listing.', 502);
+    }
+    files.push(...data.files);
+    pageToken = data.nextPageToken;
+    observed.add(pageToken);
   } while (pageToken);
   return files;
+}
+
+async function namedAutoParent(drive, name, parentId, create, beforeWrite) {
+  const files = await completeDriveList(drive, { q: [
+    `'${escapeDriveQueryValue(parentId)}' in parents`,
+    `name = '${escapeDriveQueryValue(name)}'`, `mimeType = '${folderMime}'`, 'trashed = false',
+  ].join(' and ') });
+  if (files.length > 1 || (!files.length && !create)) {
+    throw driveError('DESTINATION_UNAVAILABLE', 'The Drive auto-upload parent is absent or ambiguous.');
+  }
+  if (files.length === 1) {
+    if (!files[0]?.id) throw driveError('DESTINATION_UNAVAILABLE', 'Drive did not identify the auto-upload parent.');
+    return files[0].id;
+  }
+  return (await createAutoFolder(drive, name, parentId, beforeWrite)).id;
+}
+
+async function createAutoFolder(drive, name, parentId, beforeWrite) {
+  beforeWrite();
+  const { data } = await drive.files.create({
+    requestBody: { name, mimeType: folderMime, parents: [parentId] },
+    fields: driveFields,
+  }, { retry: false });
+  if (!data?.id) throw driveError('DESTINATION_UNKNOWN', 'Drive did not confirm the folder creation.', 502);
+  return data;
+}
+
+async function autoParent(drive, create, beforeWrite = () => {}) {
+  const root = await namedAutoParent(drive, 'yt2gd', 'root', create, beforeWrite);
+  return namedAutoParent(drive, 'auto-uploaded', root, create, beforeWrite);
+}
+
+/** Create a dedicated destination. A same-name folder can belong to anyone. */
+export async function ensureAutoUploadFolder(drive, folderName, { beforeWrite = () => {} } = {}) {
+  const name = sanitizeDriveFolderName(folderName);
+  if (!name) throw driveError('DESTINATION_UNAVAILABLE', 'The watcher name cannot be used as a Drive folder name.');
+  const parentId = await autoParent(drive, true, beforeWrite);
+  const data = await createAutoFolder(drive, name, parentId, beforeWrite);
+  return { ...data, name, parentId, webViewLink: data.webViewLink || `https://drive.google.com/drive/folders/${data.id}` };
+}
+
+export async function readPinnedDriveFolder(drive, id, pinnedParent) {
+  try {
+    const parentId = pinnedParent || await autoParent(drive, false);
+    const { data } = await drive.files.get({ fileId: id, fields: driveFields });
+    if (data?.id !== id || data.mimeType !== folderMime || data.trashed !== false ||
+        !Array.isArray(data.parents) || data.parents.length !== 1 || data.parents[0] !== parentId) throw new Error();
+    return { ...data, parentId };
+  } catch {
+    throw driveError('DESTINATION_UNAVAILABLE', 'The pinned Drive folder is missing, moved or inaccessible. Choose a new destination explicitly.');
+  }
+}
+
+export async function listDriveFolderFiles(drive, folderId) {
+  return completeDriveList(drive, { q: `'${escapeDriveQueryValue(folderId)}' in parents and trashed = false` });
 }
 
 /** Rename an existing Drive folder (watcher rename). */
@@ -217,77 +256,42 @@ export async function renameDriveFolder(drive, folderId, newName) {
   return res.data;
 }
 
-/**
- * Upload a single local file directly into an existing Drive folder.
- * Reuses the same retry/stream/abort behavior as the normal uploader.
- * Returns { id, name, webViewLink }.
- */
+/** Upload one watcher file. A lost response must be reconciled before retrying. */
 export async function uploadFileToDriveFolder(
-  drive,
-  filePath,
-  folderId,
-  remoteName,
-  onProgress = null,
-  abortSignal = null,
-  { beforeWrite = () => {} } = {},
+  drive, filePath, folderId, remoteName, onProgress = null, abortSignal = null,
+  { beforeWrite = () => {}, appProperties } = {},
 ) {
+  if (abortSignal?.aborted) throw new Error('Upload was cancelled by user.');
+  beforeWrite();
   const fileSize = statSync(filePath).size;
-  const fileName = sanitizeDriveFileName(remoteName) || basename(filePath);
-  console.log(`⬆️  Auto-uploading "${fileName}" (${(fileSize / 1024 / 1024).toFixed(2)} MB)...`);
-
-  try {
-    const res = await withRetry(async () => {
-      beforeWrite();
-      if (abortSignal?.aborted) throw new Error('Upload was cancelled by user.');
-
-      const prog = progressStream({ length: fileSize, time: 500 });
-      prog.on('progress', (data) => {
-        if (onProgress) {
-          onProgress({
-            uploaded: data.transferred,
-            total: data.length,
-            speed: data.speed,
-            percent: data.percentage,
-          });
-        }
-      });
-
-      const rawStream = createReadStream(filePath);
-      const body = rawStream.pipe(prog);
-
-      const onAbort = () => {
-        console.log(`🛑 Google Drive auto-upload cancelled for ${fileName}`);
-        rawStream.destroy();
-      };
-      if (abortSignal) abortSignal.addEventListener('abort', onAbort);
-
-      try {
-        return await drive.files.create({
-          uploadType: 'resumable',
-          requestBody: {
-            name: fileName,
-            parents: [folderId],
-          },
-          media: { body },
-          fields: 'id, name, webViewLink',
-        }, {
-          signal: abortSignal,
-        });
-      } finally {
-        if (abortSignal) abortSignal.removeEventListener('abort', onAbort);
-      }
+  const name = sanitizeDriveFileName(remoteName) || basename(filePath);
+  const stream = createReadStream(filePath);
+  let body = stream;
+  if (onProgress) {
+    const progress = progressStream({ length: fileSize, time: 500 });
+    progress.on('progress', ({ transferred, length, speed, percentage }) => {
+      onProgress({ uploaded: transferred, total: length, speed, percent: percentage });
     });
-
-    console.log(`✅ Auto-uploaded "${fileName}" → Drive ID: ${res.data.id}`);
-    return res.data;
+    stream.on('error', err => progress.destroy(err));
+    body = stream.pipe(progress);
+  }
+  const onAbort = () => stream.destroy();
+  abortSignal?.addEventListener('abort', onAbort, { once: true });
+  try {
+    const { data } = await drive.files.create({
+      uploadType: 'resumable',
+      requestBody: { name, parents: [folderId], appProperties },
+      media: { body }, fields: driveFields,
+    }, { signal: abortSignal, retry: false });
+    return data;
   } catch (err) {
-    if (err.code === 'WATCHER_STALE') throw err;
-    const isQuotaError = err.errors && err.errors.some(
-      (e) => e.reason === 'storageQuotaExceeded' || e.message?.toLowerCase().includes('quota exceeded'),
-    );
-    if (isQuotaError) throw new Error('GOOGLE_DRIVE_QUOTA_EXCEEDED');
-    if (abortSignal?.aborted) throw new Error('Upload was cancelled by user.');
+    if (err.errors?.some(e => e.reason === 'storageQuotaExceeded' || e.message?.toLowerCase().includes('quota exceeded'))) {
+      throw new Error('GOOGLE_DRIVE_QUOTA_EXCEEDED');
+    }
     throw err;
+  } finally {
+    abortSignal?.removeEventListener('abort', onAbort);
+    stream.destroy();
   }
 }
 

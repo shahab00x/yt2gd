@@ -21,7 +21,7 @@ export function createWatcherRunner(watchers, kind) {
   const active = new Set();
   const destination = watcher => kind === 'drive' ? watcher.driveFolderId || null : watcher.accountId || null;
 
-  return async function run(id, {
+  async function run(id, {
     reason = 'manual', allowDisabled = false, expectedConfigVersion, confirm, now = Date.now,
     fetchListing, fetchDate,
   }, deliver) {
@@ -87,6 +87,8 @@ export function createWatcherRunner(watchers, kind) {
       mutate(watcher => {
         watcher.driveFolderId = folder.id;
         watcher.driveFolderName = folder.name || '';
+        watcher.driveFolderParentId = folder.parentId || watcher.driveFolderParentId || '';
+        watcher.destinationIntent = null;
         watcher.driveFolderUrl = folder.webViewLink || `https://drive.google.com/drive/folders/${folder.id}`;
         for (const job of Object.values(watcher.jobs)) {
           if (!job.destinationId && job.sourceRevision === initial.sourceRevision && !inactivePhase.has(job.phase)) {
@@ -214,7 +216,13 @@ export function createWatcherRunner(watchers, kind) {
       active.delete(id);
       leave();
     }
+  }
+  run.withLock = async (id, action) => {
+    if (active.has(id)) throw new WatcherRunError('WATCHER_BUSY', 'A check is already running for this watcher.');
+    active.add(id);
+    try { return await action(); } finally { active.delete(id); }
   };
+  return run;
 }
 
 export function createWatcherTicker(label, watchers, runWatcherCheck) {

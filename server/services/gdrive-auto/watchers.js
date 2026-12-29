@@ -241,6 +241,8 @@ export function toSummary(w) {
     lastUploadTitle: last?.title || '',
     driveFolderId: w.driveFolderId || '',
     driveFolderName: w.driveFolderName || '',
+    driveFolderParentId: w.driveFolderParentId || '',
+    destinationNeedsReview: Boolean(w.destinationIntent),
     driveFolderUrl: w.driveFolderUrl || '',
     driveFileCount: Number(w.driveFileCount) || 0,
     lastEntryCount: w.lastEntryCount || 0,
@@ -289,6 +291,9 @@ export function createWatcher(data) {
     enabled: clean.enabled ?? WATCHER_DEFAULTS.enabled,
     driveFolderId: '',
     driveFolderName: '',
+    driveFolderParentId: '',
+    destinationIntent: null,
+    destinationHistory: [],
     driveFolderUrl: '',
     driveFileCount: 0,
     seeded: false,
@@ -386,6 +391,7 @@ export function setDriveFolder(id, folder) {
   return mutateWatcher(id, watcher => {
     watcher.driveFolderId = folder.id || '';
     watcher.driveFolderName = folder.name || '';
+    watcher.driveFolderParentId = folder.parentId || watcher.driveFolderParentId || '';
     watcher.driveFolderUrl = folder.webViewLink || (folder.id ? `https://drive.google.com/drive/folders/${folder.id}` : '');
   });
 }

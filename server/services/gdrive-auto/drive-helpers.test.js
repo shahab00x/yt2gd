@@ -56,7 +56,7 @@ test('ensureAutoUploadFolder resolves yt2gd/auto-uploaded/<safe watcher name>', 
   assert.equal(result.name, "Bob's - streams");
   assert.ok(queries[0].includes(`'root' in parents`));
   assert.ok(queries[1].includes(`'root-folder' in parents`));
-  assert.ok(queries[2].includes(`name = 'Bob\\'s - streams'`));
+  assert.equal(queries.length, 2);
   assert.deepEqual(created[0].parents, ['root-folder']);
   assert.deepEqual(created[1].parents, ['auto-folder']);
 });
@@ -105,4 +105,66 @@ test('renameDriveFolder sanitizes the new folder name', async () => {
   assert.equal(updateArgs.fileId, 'folder-1');
   assert.equal(updateArgs.requestBody.name, 'New-Name');
   assert.equal(result.name, 'New-Name');
+});
+
+test('an unbound watcher gets a distinct folder and a pinned folder must still belong to its parent', async () => {
+  const { readPinnedDriveFolder } = await import('../gdrive.js');
+  let creates = 0;
+  const parentOf = new Map([['known', 'auto-folder'], ['moved', 'somewhere-else']]);
+  const drive = {
+    files: {
+      list: async ({ q }) => ({
+        data: { files: q.includes("name = 'yt2gd'")
+          ? [folder('root-folder', 'yt2gd')]
+          : q.includes("name = 'auto-uploaded'") ? [folder('auto-folder', 'auto-uploaded')]
+            : [folder('known', 'Fixture Name')] },
+      }),
+      get: async ({ fileId }) => {
+        if (!parentOf.has(fileId)) throw Object.assign(new Error('not found'), { code: 404 });
+        return { data: { ...folder(fileId, 'Renamed'), parents: [parentOf.get(fileId)], trashed: false } };
+      },
+      create: async ({ requestBody }) => {
+        assert.deepEqual(requestBody.parents, ['auto-folder']);
+        return { data: { id: 'new-folder-' + (++creates) } };
+      },
+    },
+  };
+  assert.equal((await ensureAutoUploadFolder(drive, 'Fixture Name')).id, 'new-folder-1');
+  const pinned = await readPinnedDriveFolder(drive, 'known', 'auto-folder');
+  assert.equal(pinned.id, 'known');
+  assert.equal(pinned.name, 'Renamed');
+  await assert.rejects(readPinnedDriveFolder(drive, 'missing', 'auto-folder'), { code: 'DESTINATION_UNAVAILABLE' });
+  await assert.rejects(readPinnedDriveFolder(drive, 'moved', 'auto-folder'), { code: 'DESTINATION_UNAVAILABLE' });
+  assert.equal(creates, 1);
+});
+
+test('a repeated pagination token cannot be mistaken for a complete listing', async () => {
+  let calls = 0;
+  const drive = { files: { list: async () => {
+    calls++;
+    if (calls > 2) throw new Error('Fixture repeated more than twice');
+    return { data: { files: [], nextPageToken: 'repeated' } };
+  } } };
+  await assert.rejects(listDriveFolderFiles(drive, 'fixture-folder'), { code: 'DRIVE_LIST_INCOMPLETE' });
+  assert.equal(calls, 2);
+});
+
+test('one watcher create sends its job properties without a hidden retry on disconnect', async t => {
+  const { createFixture } = await import('../../test/helpers.js');
+  const { uploadFileToDriveFolder } = await import('../gdrive.js');
+  const fixture = createFixture(t);
+  const media = fixture.write('tmp/synthetic.mp4', 'fixture bytes');
+  const properties = { watcherId: 'fixture', videoId: 'aaaaaaaaaaa', jobId: 'fixture:1:aaaaaaaaaaa', rank: '4' };
+  let calls = 0;
+  const drive = { files: { create: async (request, options) => {
+    calls++;
+    assert.deepEqual(request.requestBody.appProperties, properties);
+    assert.equal(options.retry, false);
+    for await (const chunk of request.media.body) assert.ok(chunk.length);
+    throw new Error('fixture response lost');
+  } } };
+  await assert.rejects(uploadFileToDriveFolder(drive, media, 'fixture-folder', 'fixture.mp4', null, null, {
+    appProperties: properties,
+  }), /response lost/);
+  assert.equal(calls, 1);
 });

@@ -11,9 +11,11 @@ import { trackWork } from '../services/deployment/drain.js';
 import { Router } from 'express';
 import { requireAuth } from './auth.js';
 import * as watchers from '../services/gdrive-auto/watchers.js';
-import { runWatcherCheck } from '../services/gdrive-auto/scheduler.js';
+import { runWatcherCheck, withDriveWatcherLock } from '../services/gdrive-auto/scheduler.js';
 import {
+  ensureAutoUploadFolder,
   getDriveClient,
+  readPinnedDriveFolder,
   renameDriveFolder,
 } from '../services/gdrive.js';
 
@@ -22,7 +24,7 @@ const previews = createWatcherPreviews(watchers, 'drive');
 router.use(requireAuth);
 
 function toError(res, err, fallback = 500) {
-  if (err instanceof WatcherRunError || ['PLAN_CHANGED', 'LISTING_INVALID'].includes(err.code)) return res.status(err.statusCode).json({ error: err.message, code: err.code });
+  if (err instanceof WatcherRunError || ['PLAN_CHANGED', 'LISTING_INVALID', 'DESTINATION_UNAVAILABLE', 'DESTINATION_UNKNOWN'].includes(err.code)) return res.status(err.statusCode).json({ error: err.message, code: err.code });
   if (err instanceof StoreUnavailableError) {
     return res.status(503).json({ error: err.message, code: err.code, details: err.details });
   }
@@ -32,9 +34,10 @@ function toError(res, err, fallback = 500) {
   return res.status(status).json({ error: err?.message || 'Internal Server Error' });
 }
 
-function isNotFoundError(err) {
-  const status = Number(err?.code || err?.response?.status || err?.status);
-  return status === 404;
+function driveOperations(req) {
+  return req.app?.locals?.driveDestination || {
+    connect: getDriveClient, read: readPinnedDriveFolder, create: ensureAutoUploadFolder, rename: renameDriveFolder,
+  };
 }
 
 /**
@@ -90,21 +93,18 @@ router.put('/:id', trackWork(async (req, res) => {
       const change = previews.analyze(existing, 'edit', body);
       const plan = await previews.verify(req, existing, change, change.sourceChanged || change.keepReduced);
       let renamed = false;
-      let warning = '';
       if (change.clean.folderName && change.clean.folderName !== existing.folderName) {
         if (watchers.isFolderNameTaken(change.clean.folderName, existing.id)) {
           return res.status(400).json({ error: 'A watcher already uses that folder name.' });
         }
         if (existing.driveFolderId) {
-          try {
-            const drive = getDriveClient();
-            await renameDriveFolder(drive, existing.driveFolderId, change.clean.folderName);
+          await withDriveWatcherLock(existing.id, async () => {
+            const operations = driveOperations(req);
+            const drive = operations.connect();
+            const folder = await operations.read(drive, existing.driveFolderId, existing.driveFolderParentId);
+            await operations.rename(drive, folder.id, change.clean.folderName);
             renamed = true;
-          } catch (err) {
-            if (err instanceof StoreUnavailableError) throw err;
-            if (!isNotFoundError(err)) return res.status(502).json({ error: 'Could not rename the existing Drive folder.' });
-            warning = 'The previous Drive folder is missing.';
-          }
+          });
         }
       }
       const updated = watchers.updateWatcher(existing.id, body, {
@@ -112,8 +112,63 @@ router.put('/:id', trackWork(async (req, res) => {
         apply: plan?.discovery ? watcher => applyAcceptedDiscovery(watcher, plan.discovery, plan.ranked) : undefined,
       });
       if (!updated) return res.status(404).json({ error: 'Watcher not found.' });
-      res.json({ success: true, watcher: watchers.toSummary(updated), renamed, warning });
+      res.json({ success: true, watcher: watchers.toSummary(updated), renamed, warning: '' });
     });
+  } catch (err) {
+    toError(res, err);
+  }
+}));
+
+router.post('/:id/destination', trackWork(async (req, res) => {
+  try {
+    await previews.edit(req.params.id, () => withDriveWatcherLock(req.params.id, async () => {
+      const existing = watchers.getWatcher(req.params.id);
+      if (!existing) return res.status(404).json({ error: 'Watcher not found.' });
+      if (req.body?.action !== 'create' || !Number.isSafeInteger(req.body.configVersion)) {
+        return res.status(400).json({ error: 'Confirm creation of a distinct destination for the current watcher version.', code: 'INVALID_DESTINATION_ACTION' });
+      }
+      if (req.body.configVersion !== existing.configVersion) {
+        throw new WatcherRunError('PLAN_CHANGED', 'The watcher has changed. Confirm the destination again.');
+      }
+      const operations = driveOperations(req);
+      const drive = operations.connect();
+      let folder;
+      try {
+        folder = await operations.create(drive, existing.folderName, {
+          beforeWrite: () => watchers.mutateWatcher(existing.id, current => {
+            current.destinationIntent = { folderName: existing.folderName, at: Date.now() };
+          }),
+        });
+      } catch (err) {
+        if (err instanceof StoreUnavailableError) throw err;
+        throw new WatcherRunError('DESTINATION_UNKNOWN', 'Drive did not confirm creation of a new destination.', 502);
+      }
+      if (!folder?.id || folder.id === existing.driveFolderId) {
+        throw new WatcherRunError('DESTINATION_UNKNOWN', 'Drive did not confirm a distinct destination.', 502);
+      }
+      const updated = watchers.mutateWatcher(existing.id, current => {
+        current.destinationHistory ??= [];
+        current.destinationHistory.push({
+          fileId: current.driveFolderId || null, parentId: current.driveFolderParentId || null,
+          pending: existing.destinationIntent || null, at: Date.now(),
+        });
+        for (const job of Object.values(current.jobs)) {
+          if (!job.destinationId || job.destinationId === folder.id) continue;
+          if (['pending', 'ready', 'retry_wait', 'downloading', 'staged'].includes(job.phase)) {
+            job.phase = 'review';
+            job.errorCode = 'DESTINATION_CHANGED';
+          }
+        }
+        current.driveFolderId = folder.id;
+        current.driveFolderName = folder.name || '';
+        current.driveFolderParentId = folder.parentId || '';
+        current.driveFolderUrl = folder.webViewLink || `https://drive.google.com/drive/folders/${folder.id}`;
+        current.driveFileCount = 0;
+        current.destinationIntent = null;
+        current.configVersion++;
+      });
+      res.json({ success: true, watcher: watchers.toSummary(updated) });
+    }));
   } catch (err) {
     toError(res, err);
   }

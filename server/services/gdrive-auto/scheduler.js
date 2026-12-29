@@ -4,11 +4,13 @@ import { loadSettings } from '../settings.js';
 import { filterCookies, downloadWithMetadata, TMP_DIR } from '../downloader.js';
 import { fetchSourceListing, fetchUploadDate } from '../bastyon/monitor.js';
 import { createWatcherRunner, createWatcherTicker, WatcherRunError } from '../watchers/runner.js';
-import { buildRemoteFileName, countFolderFiles, folderFiles, planDriveSelection } from './helpers.js';
-import { getDriveClient, ensureAutoUploadFolder, listDriveFolderFiles, uploadFileToDriveFolder } from '../gdrive.js';
+import { buildRemoteFileName, countFolderFiles, planDriveSelection } from './helpers.js';
+import { driveJobProperties, reconcileDriveJob } from './identity.js';
+import { getDriveClient, ensureAutoUploadFolder, readPinnedDriveFolder, listDriveFolderFiles, uploadFileToDriveFolder } from '../gdrive.js';
 import * as watchers from './watchers.js';
 
 const run = createWatcherRunner(watchers, 'drive');
+export const withDriveWatcherLock = run.withLock;
 
 export function runWatcherCheck(id, {
   fetchListing = fetchSourceListing,
@@ -16,6 +18,7 @@ export function runWatcherCheck(id, {
   downloadVideo = downloadWithMetadata,
   getDrive = getDriveClient,
   ensureFolder = ensureAutoUploadFolder,
+  readFolder = readPinnedDriveFolder,
   listFolderFiles = listDriveFolderFiles,
   uploadFile = uploadFileToDriveFolder,
   ...options
@@ -23,18 +26,23 @@ export function runWatcherCheck(id, {
   return run(id, { ...options, fetchListing, fetchDate }, async context => {
     const { check, mutate, storeJob, complete, fail, classifyOne, signal, now, result } = context;
     const watcher = check();
+    if (watcher.destinationIntent) {
+      result.setupError = 'Review the previous Drive folder creation before selecting a destination.';
+      return;
+    }
     const jobs = context.jobs.filter(job => {
       if (!job.destinationId || !watcher.driveFolderId || job.destinationId === watcher.driveFolderId) return true;
       storeJob(job.id, { phase: 'review', errorCode: 'DESTINATION_CHANGED' });
       return false;
     });
-    const baseline = jobs.find(job => job.bypassDate);
+    const pendingReceipts = jobs.filter(job => job.phase === 'uploading');
+    const baseline = jobs.find(job => job.bypassDate && job.phase !== 'uploading');
     const ready = [];
     for (const job of baseline ? [baseline] : jobs) {
       const classified = await classifyOne(job);
       if (classified) ready.push(classified);
     }
-    if (!ready.length && !watcher.driveFolderId) return;
+    if (!ready.length && !watcher.driveFolderId && !pendingReceipts.length) return;
 
     let drive;
     let folder;
@@ -42,10 +50,17 @@ export function runWatcherCheck(id, {
     try {
       drive = getDrive();
       if (watcher.driveFolderId) {
-        folder = { id: watcher.driveFolderId };
+        folder = await readFolder(drive, watcher.driveFolderId, watcher.driveFolderParentId);
+        if (!watcher.driveFolderParentId && folder.parentId) context.bindFolder(folder);
       } else {
+        let started = false;
+        const beforeWrite = () => {
+          check();
+          if (!started) mutate(current => { current.destinationIntent = { folderName: watcher.folderName, at: now() }; });
+          started = true;
+        };
         check();
-        folder = await ensureFolder(drive, watcher.folderName, { beforeWrite: check });
+        folder = await ensureFolder(drive, watcher.folderName, { beforeWrite });
         if (!folder?.id) throw new Error('The Drive destination returned no folder ID.');
         context.bindFolder(folder);
       }
@@ -53,17 +68,37 @@ export function runWatcherCheck(id, {
       mutate(current => { current.driveFileCount = countFolderFiles(files); });
     } catch (err) {
       if (err instanceof WatcherRunError || err.code === 'STORE_UNAVAILABLE') throw err;
-      result.setupError = 'Could not prepare the Drive folder.';
+      result.setupError = err.code === 'DESTINATION_UNAVAILABLE' ? err.message : 'Could not prepare the Drive folder.';
       return;
     }
 
+    function reconcile(job, listing) {
+      const outcome = reconcileDriveJob(listing, job);
+      if (outcome.status === 'matched') {
+        const file = outcome.file;
+        complete(job, { fileId: file.id, fileName: file.name, title: job.title, size: Number(file.size || job.fileSize) || 0 });
+        return true;
+      }
+      storeJob(job.id, {
+        phase: 'review', errorCode: outcome.status === 'conflict' ? 'DRIVE_RECEIPT_CONFLICT' : 'DRIVE_UPLOAD_UNKNOWN',
+      }, { receipt: true });
+      return false;
+    }
+
+    for (const job of pendingReceipts) reconcile(job, files);
+
     const localJobs = Object.values(check().jobs);
-    const receipts = new Map(localJobs.filter(job => job.phase === 'succeeded' && job.fileId && job.destinationId === folder.id).map(job => [job.fileId, job]));
-    const managed = folderFiles(files).flatMap(file => {
-      const receipt = receipts.get(file.id);
-      return receipt ? [{ id: file.id, rank: receipt.rank }] : [];
-    });
-    const present = new Set(managed.map(file => receipts.get(file.id).videoId));
+    const byFileId = new Map();
+    const managed = [];
+    for (const job of localJobs) {
+      if (job.phase !== 'succeeded' || !job.fileId || job.destinationId !== folder.id) continue;
+      const match = reconcileDriveJob(files, job);
+      if (match.status === 'matched' && match.file.id === job.fileId) {
+        byFileId.set(job.fileId, job);
+        managed.push({ id: job.fileId, rank: job.rank });
+      }
+    }
+    const present = new Set(managed.map(file => byFileId.get(file.id).videoId));
     const candidates = ready.filter(job => {
       if (!present.has(job.videoId)) return true;
       storeJob(job.id, { phase: 'excluded', errorCode: 'ALREADY_DELIVERED' });
@@ -79,7 +114,8 @@ export function runWatcherCheck(id, {
     const cookiesPath = settings.cookiesPath && existsSync(settings.cookiesPath) ? filterCookies(settings.cookiesPath) : null;
     const scratch = join(TMP_DIR, 'gdrive-auto');
     mkdirSync(scratch, { recursive: true });
-    for (const job of plan.candidates) {
+    for (const candidate of plan.candidates) {
+      const job = { ...candidate, destinationId: folder.id };
       const current = check();
       const directory = mkdtempSync(join(scratch, `${job.videoId}-`));
       let dispatched = false;
@@ -95,7 +131,7 @@ export function runWatcherCheck(id, {
         storeJob(job.id, { phase: 'uploading', fileName: name, fileSize: size });
         check();
         dispatched = true;
-        const file = await uploadFile(drive, meta.filePath, folder.id, name, null, signal, { beforeWrite: check });
+        const file = await uploadFile(drive, meta.filePath, folder.id, name, null, signal, { beforeWrite: check, appProperties: driveJobProperties(job) });
         if (!file?.id) throw new Error('Drive did not return a file ID.');
         complete(job, { fileId: file.id, fileName: name, title: meta.title, size });
         watchers.mutateWatcher(id, active => {
@@ -112,10 +148,22 @@ export function runWatcherCheck(id, {
           throw err;
         }
         const quotaRejected = err.message === 'GOOGLE_DRIVE_QUOTA_EXCEEDED';
-        fail(job, err, dispatched && !quotaRejected
-          ? { phase: 'review', errorCode: 'DRIVE_UPLOAD_UNKNOWN' }
-          : { phase: 'retry_wait', nextAttemptAt: now() + 60_000,
+        if (dispatched && !quotaRejected) {
+          let latest;
+          try {
+            latest = await listFolderFiles(drive, folder.id);
+          } catch {
+            // Unavailable evidence leaves the original job held for review.
+          }
+          if (!latest || !reconcile(job, latest)) {
+            const code = watchers.findJob(id, job.videoId, job.sourceRevision)?.errorCode || 'DRIVE_UPLOAD_UNKNOWN';
+            fail(job, err, { phase: 'review', errorCode: code });
+            keepFile = true;
+          }
+        } else {
+          fail(job, err, { phase: 'retry_wait', nextAttemptAt: now() + 60_000,
             errorCode: quotaRejected ? 'DRIVE_QUOTA_EXCEEDED' : 'DOWNLOAD_FAILED' });
+        }
         if (quotaRejected) break;
       } finally {
         if (!keepFile) {
