@@ -9,7 +9,7 @@ export function initialWatcherState(playlistAddAt) {
   return {
     configVersion: 1, sourceRevision: 1, nextRank: 1, playlistAddAt,
     baselineAt: null, baselineStatus: 'awaiting',
-    baselineMode: null, acceptedListingIds: null, acceptedProfileId: null, pendingReview: null,
+    baselineMode: null, acceptedListingIds: null, acceptedProfileId: null, acceptedProfileVersion: null, pendingReview: null,
     seenVideoIds: [], jobs: {}, quotaEvents: [], lastSuccessAt: null, cookieProfileIds: null,
   };
 }
@@ -60,6 +60,7 @@ export function resetBaseline(watcher, { futureOnly = true, now = Date.now() } =
   watcher.revisionStartedAt = now;
   watcher.acceptedListingIds = null;
   watcher.acceptedProfileId = null;
+  watcher.acceptedProfileVersion = null;
   watcher.pendingReview = null;
   watcher.seeded = false;
   watcher.seenVideoIds = [];
@@ -161,7 +162,7 @@ function addDiscoveryMetadata(watcher) {
     revisionStartedAt: watcher.createdAt ?? null,
     requestedSourceUrl: watcher.sourceUrl,
     sourceIdentity: sourceIdentity(watcher.type, watcher.sourceUrl),
-    baselineMode: null, acceptedListingIds: null, acceptedProfileId: null, pendingReview: null,
+    baselineMode: null, acceptedListingIds: null, acceptedProfileId: null, acceptedProfileVersion: null, pendingReview: null,
     ...watcher,
   };
 }

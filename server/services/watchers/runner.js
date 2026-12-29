@@ -104,20 +104,28 @@ export function createWatcherRunner(watchers, kind) {
       let eligibility = classifyDelivery(watcher, [job], { now: now(), kind });
       if (eligibility.lookups.length) {
         let date;
+        let profileId = job.profileId;
+        let failure;
         try {
-          date = await fetchDate(job.url, { abortSignal: controller.signal });
+          date = await fetchDate(job.url, {
+            abortSignal: controller.signal, cookiePolicy: { ids: watcher.cookieProfileIds, preferred: job.profileId },
+            onProfile: id => { profileId = id; },
+          });
         } catch (err) {
           if (err.code === 'STORE_UNAVAILABLE') throw err;
+          failure = err;
         }
         watcher = check();
         if (!validUploadDay(date)) {
-          storeJob(job.id, { phase: 'retry_wait', nextAttemptAt: now() + (watcher.checkIntervalMinutes || 15) * 60_000, errorCode: 'UNKNOWN_DATE' });
+          const wait = Math.max((watcher.checkIntervalMinutes || 15) * 60_000, failure?.retryAfterMs || 0);
+          storeJob(job.id, { profileId, phase: failure?.code === 'COOKIES_UNAVAILABLE' ? 'failed' : 'retry_wait',
+            nextAttemptAt: now() + wait, errorCode: failure?.code || 'UNKNOWN_DATE', resumePhase: 'pending' });
           return null;
         }
         watcher = mutate(current => {
           current.dateCache ??= {};
           current.dateCache[job.videoId] = date;
-          Object.assign(current.jobs[job.id], { uploadDate: date, updatedAt: now() });
+          Object.assign(current.jobs[job.id], { uploadDate: date, profileId, updatedAt: now() });
         });
         eligibility = classifyDelivery(watcher, [watcher.jobs[job.id]], { now: now(), kind });
       }
@@ -157,10 +165,12 @@ export function createWatcherRunner(watchers, kind) {
     try {
       let decision;
       try {
-        const listing = await fetchListing(normalizeSourceUrl(initial.type, initial.sourceUrl), { abortSignal: controller.signal });
-        decision = planDiscovery(check(), listing, { now: now(), profileId: listing.profileId ?? null, confirm });
+        const listing = await fetchListing(normalizeSourceUrl(initial.type, initial.sourceUrl), {
+          abortSignal: controller.signal, cookiePolicy: { ids: initial.cookieProfileIds },
+        });
+        decision = planDiscovery(check(), listing, { now: now(), profileId: listing.profileId ?? null, profileVersion: listing.profileVersion ?? null, confirm });
       } catch (err) {
-        if (err instanceof WatcherRunError) throw err;
+        if (err instanceof WatcherRunError || err.code === 'STORE_UNAVAILABLE') throw err;
         const message = redactTransportText(err.message || 'Could not read the source listing.');
         mutate(watcher => { watcher.lastStatus = 'error'; watcher.lastError = message; watcher.lastCheckAt = now(); });
         result.failed.push({ error: message });

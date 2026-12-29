@@ -137,6 +137,7 @@ export function saveProfile({ id, name, text, legacy = false }) {
     if (index < 0) currentProfiles.push(profile);
     else currentProfiles[index] = profile;
     saved.cookieProfiles = currentProfiles;
+    saved.cookieMigrationError = null;
     if (legacy) saved.legacyCookieProfileId = profile.id;
     if (saved.legacyCookieProfileId === profile.id) {
       saved.cookiesPath = path;

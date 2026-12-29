@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync } from 'node:fs';
+import { chmodSync, existsSync } from 'node:fs';
 import { test } from 'node:test';
 import { createFixture } from './helpers.js';
 
@@ -11,6 +11,11 @@ const path = require('node:path');
 const args = process.argv.slice(2);
 const print = text => fs.writeSync(1, text + '\\n');
 fs.appendFileSync(path.join(process.env.YT2GD_RUNTIME_ROOT, 'arguments.jsonl'), JSON.stringify(args) + '\\n');
+const cookieIndex = args.indexOf('--cookies');
+if (cookieIndex !== -1 && fs.readFileSync(args[cookieIndex + 1], 'utf8').includes('expired-fixture')) {
+  fs.writeSync(2, 'ERROR: The provided YouTube account cookies are no longer valid.');
+  process.exit(1);
+}
 if (args.includes('--dump-single-json')) {
   print(JSON.stringify({ entries: [{ id: 'aaaaaaaaaaa', title: 'Fixture' }] }));
 } else if (args.includes('--print')) {
@@ -44,4 +49,33 @@ if (args.includes('--dump-single-json')) {
   assert.ok(progress.length >= 1);
   assert.doesNotMatch(progress.join('\n'), /progress-sentinel|private-metadata-sentinel/);
   assert.equal(cleanYtdlpError({ stderr: 'ERROR: https://user:password@example.invalid/path?token=private' }), 'ERROR: https://example.invalid/path');
+
+  const { saveProfile, leaseProfile, updateProfileHealth } = await import('../services/cookie-profiles.js');
+  const cookies = value => '.youtube.com\tTRUE\t/\tTRUE\t2000000000\tSID\t' + value;
+  const a = saveProfile({ name: 'A', text: cookies('expired-fixture') });
+  const b = saveProfile({ name: 'B', text: cookies('successful-fixture') });
+  const c = saveProfile({ name: 'C', text: cookies('unused-fixture') });
+  const reset = () => {
+    const lease = leaseProfile(a.id);
+    try { updateProfileHealth(lease, { status: 'untested', cooldownUntil: null }); }
+    finally { lease.release(); }
+  };
+  const ids = [a.id, b.id, c.id];
+  const selected = [];
+  const onProfile = id => selected.push(id);
+  await fetchSourceListing('https://www.youtube.com/playlist?list=PLfixture', { cookiePolicy: { ids }, readOnly: true });
+  await fetchUploadDate(source, { cookiePolicy: { ids }, onProfile });
+  reset();
+  await downloadWithMetadata(source, { cookiePolicy: { ids }, onProfile });
+  reset();
+  await downloadFile(source, 'video', 'best', { ids }, line => progress.push(line));
+  await fetchUploadDate(source, { cookiePolicy: { ids, preferred: b.id }, onProfile });
+  await downloadWithMetadata('https://example.invalid/other-site', { cookiePolicy: { ids }, onProfile });
+  assert.deepEqual(selected, [b.id, b.id, b.id, null]);
+  const authenticated = f.read('arguments.jsonl').trim().split('\n').map(JSON.parse).slice(4);
+  const leases = authenticated.map(args => args.indexOf('--cookies')).filter(index => index >= 0);
+  assert.equal(leases.length, 9);
+  const paths = authenticated.flatMap(args => args.includes('--cookies') ? [args[args.indexOf('--cookies') + 1]] : []);
+  assert.equal(new Set(paths).size, paths.length);
+  assert.ok(paths.every(path => !existsSync(path)));
 });

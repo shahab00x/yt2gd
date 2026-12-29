@@ -1,7 +1,6 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadSettings } from '../settings.js';
-import { filterCookies, downloadWithMetadata, TMP_DIR } from '../downloader.js';
+import { downloadWithMetadata, TMP_DIR } from '../downloader.js';
 import { fetchSourceListing, fetchUploadDate } from '../bastyon/monitor.js';
 import { createWatcherRunner, createWatcherTicker, WatcherRunError } from '../watchers/runner.js';
 import { buildRemoteFileName, countFolderFiles, planDriveSelection } from './helpers.js';
@@ -140,8 +139,6 @@ export function runWatcherCheck(id, {
       return;
     }
 
-    const settings = loadSettings();
-    const cookiesPath = settings.cookiesPath && existsSync(settings.cookiesPath) ? filterCookies(settings.cookiesPath) : null;
     const scratch = join(TMP_DIR, 'gdrive-auto');
     mkdirSync(scratch, { recursive: true });
     for (const candidate of plan.candidates) {
@@ -154,7 +151,8 @@ export function runWatcherCheck(id, {
         storeJob(job.id, { phase: 'downloading', destinationId: folder.id, configVersion: current.configVersion, localDir: directory, folderParentId: folder.parentId || current.driveFolderParentId });
         const meta = await downloadVideo(job.url, {
           format: current.format, quality: current.quality, audioLanguage: current.audioLanguage,
-          cookiesPath, abortSignal: signal, outputDir: directory,
+          cookiePolicy: { ids: current.cookieProfileIds, preferred: job.profileId },
+          onProfile: profileId => storeJob(job.id, { profileId }), abortSignal: signal, outputDir: directory,
         });
         const name = buildRemoteFileName(job.videoId, meta.filePath);
         const size = statSync(meta.filePath).size;

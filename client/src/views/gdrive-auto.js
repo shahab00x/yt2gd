@@ -1,3 +1,4 @@
+import { watcherCookieOptions } from './cookie-profiles.js';
 import { showWatcherJobs } from './delivery-jobs.js';
 import { api } from '../api.js';
 import { fillOptions, externalLink } from '../dom.js';
@@ -182,6 +183,10 @@ export function renderGdriveAuto(username, onNavigate) {
             </div>
           </div>
           <p class="hint">The watcher prioritizes newer eligible videos. Files without verified ownership stay outside retention.</p>
+          <fieldset style="margin-top:12px">
+            <legend>YouTube cookie profiles</legend>
+            <div id="watcher-cookie-profiles"></div>
+          </fieldset>
           <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:12px;">
             <button id="watcher-save-btn" class="btn btn-primary">💾 Save Watcher</button>
             <button id="watcher-cancel-btn" class="btn btn-ghost" style="display:none;">Cancel</button>
@@ -408,6 +413,8 @@ export function renderGdriveAuto(username, onNavigate) {
   document.getElementById('watcher-save-btn').addEventListener('click', saveWatcher);
   document.getElementById('watcher-cancel-btn').addEventListener('click', resetForm);
 
+  const cookies = watcherCookieOptions(document.getElementById('watcher-cookie-profiles'), api.cookieProfiles);
+
   function readForm() {
     return {
       name: document.getElementById('watcher-name').value.trim(),
@@ -417,6 +424,7 @@ export function renderGdriveAuto(username, onNavigate) {
       quality: document.getElementById('watcher-quality').value,
       audioLanguage: document.getElementById('watcher-audio').value,
       playlistAddAt: direction.value,
+      cookieProfileIds: cookies.read(),
       checkIntervalMinutes: Number(document.getElementById('watcher-interval').value),
       keepFiles: Number(document.getElementById('watcher-keep').value),
       initialMode: document.getElementById('watcher-first-latest').checked ? 'latest' : 'future',
@@ -469,6 +477,7 @@ export function renderGdriveAuto(username, onNavigate) {
     const w = state.watchers.find((x) => x.id === id);
     if (!w || !document.getElementById('watcher-name')) return;
     state.editingId = id;
+    cookies.fill(w);
     state.nameTouched = true;
     document.getElementById('watcher-form-title').textContent = `✏️ Edit Watcher — ${w.name}`;
     document.getElementById('watcher-name').value = w.name || '';
@@ -493,6 +502,7 @@ export function renderGdriveAuto(username, onNavigate) {
   function resetForm({ keepMsg = false } = {}) {
     if (!document.getElementById('watcher-name')) return;
     state.editingId = null;
+    cookies.fill();
     state.nameTouched = false;
     document.getElementById('watcher-form-title').textContent = '＋ Add Watcher';
     document.getElementById('watcher-name').value = '';

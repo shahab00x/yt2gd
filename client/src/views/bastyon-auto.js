@@ -1,3 +1,4 @@
+import { watcherCookieOptions } from './cookie-profiles.js';
 import { showWatcherJobs } from './delivery-jobs.js';
 import { api } from '../api.js';
 import { fillOptions } from '../dom.js';
@@ -206,6 +207,10 @@ export function renderBastyonAuto(username, onNavigate) {
             </div>
           </fieldset>
           <p class="hint" id="watcher-mode-hint">Channel mode: uploads videos posted <strong>after creation</strong> — the archive is never backfilled. Oldest first, up to the upload quota, each video once. Videos that can't download yet (e.g. still live) retry automatically.</p>
+          <fieldset style="margin-top:12px">
+            <legend>YouTube cookie profiles</legend>
+            <div id="watcher-cookie-profiles"></div>
+          </fieldset>
           <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-top:12px;">
             <button id="watcher-save-btn" class="btn btn-primary">💾 Save Watcher</button>
             <button id="watcher-cancel-btn" class="btn btn-ghost" style="display:none;">Cancel</button>
@@ -439,6 +444,8 @@ export function renderBastyonAuto(username, onNavigate) {
     input.addEventListener('input', queuePostPreview);
   }
 
+  const cookies = watcherCookieOptions(document.getElementById('watcher-cookie-profiles'), api.cookieProfiles);
+
   function readForm() {
     return {
       name: document.getElementById('watcher-name').value.trim(),
@@ -449,6 +456,7 @@ export function renderBastyonAuto(username, onNavigate) {
       quality: document.getElementById('watcher-quality').value,
       audioLanguage: document.getElementById('watcher-audio').value,
       playlistAddAt: direction.value,
+      cookieProfileIds: cookies.read(),
       checkIntervalMinutes: Number(document.getElementById('watcher-interval').value),
       dailyLimit: Number(document.getElementById('watcher-limit').value),
       limitWindowHours: Number(document.getElementById('watcher-window').value),
@@ -494,6 +502,7 @@ export function renderBastyonAuto(username, onNavigate) {
     const w = state.watchers.find((x) => x.id === id);
     if (!w) return;
     state.editingId = id;
+    cookies.fill(w);
     document.getElementById('watcher-form-title').textContent = `✏️ Edit Watcher — ${w.name}`;
     document.getElementById('watcher-name').value = w.name || '';
     document.getElementById('watcher-type').value = w.type || 'channel';
@@ -516,6 +525,7 @@ export function renderBastyonAuto(username, onNavigate) {
 
   function resetForm({ keepMsg = false } = {}) {
     state.editingId = null;
+    cookies.fill();
     document.getElementById('watcher-form-title').textContent = '＋ Add Watcher';
     document.getElementById('watcher-name').value = '';
     document.getElementById('watcher-type').value = 'channel';

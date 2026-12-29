@@ -12,9 +12,8 @@ import { trackWork } from '../services/deployment/drain.js';
 import { Router } from 'express';
 import { existsSync, statSync } from 'node:fs';
 import { requireAuth } from './auth.js';
-import { loadSettings } from '../services/settings.js';
 import { getDiskUsage } from '../services/system_utils.js';
-import { downloadWithMetadata, filterCookies } from '../services/downloader.js';
+import { downloadWithMetadata } from '../services/downloader.js';
 import * as vault from '../services/bastyon/vault.js';
 import * as accounts from '../services/bastyon/accounts.js';
 import * as drafts from '../services/bastyon/drafts.js';
@@ -175,7 +174,6 @@ router.post('/download', trackWork(async (req, res) => {
     return res.status(400).json({ error: 'A valid URL is required.' });
   }
 
-  const settings = loadSettings();
   // Create the draft up-front so it appears in the UI while downloading
   let draft = drafts.createDraft({
     sourceUrl: url,
@@ -194,15 +192,10 @@ router.post('/download', trackWork(async (req, res) => {
   try {
     sendBastyonSSE(req, 'status', { draftId: draft.id, phase: 'download', message: 'Starting download…' });
 
-    // Reuse the SAME cookie file uploaded in Settings (filtered like the Dashboard does)
-    let cookiesPath = settings.cookiesPath && existsSync(settings.cookiesPath) ? settings.cookiesPath : null;
-    if (cookiesPath) cookiesPath = filterCookies(cookiesPath);
-
     const result = await downloadWithMetadata(url, {
       format,
       quality,
       audioLanguage,
-      cookiesPath,
       onProgress: (line) => {
         sendBastyonSSE(req, 'progress', { draftId: draft.id, phase: 'download', line });
       },

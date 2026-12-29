@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { withYoutubeCookies } from './cookie-selection.js';
+import { CookieProfileError } from './cookie-profiles.js';
 import { redactTransportText } from './transport-text.js';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, createWriteStream, createReadStream, openSync, writeSync, closeSync, readFileSync, writeFileSync, unlinkSync, rmSync, statSync } from 'fs';
 import { dirname, join, basename, normalize } from 'path';
@@ -9,7 +12,7 @@ import archiver from 'archiver';
 import { loadSettings } from './settings.js';
 import { getDiskUsage } from './system_utils.js';
 
-import { BIN_DIR, DATA_DIR, TMP_DIR } from './runtime-paths.js';
+import { BIN_DIR, TMP_DIR } from './runtime-paths.js';
 
 export { TMP_DIR };
 
@@ -50,35 +53,6 @@ export function cleanUrl(rawUrl) {
   if (httpMatch) url = httpMatch[1];
 
   return url;
-}
-
-/**
- * Filter cookies.txt to only include domains relevant to YouTube/Google.
- * This prevents "HTTP 413: Request Entity Too Large" errors.
- */
-export function filterCookies(cookiesPath, { outputDirectory = DATA_DIR } = {}) {
-  if (!cookiesPath || !existsSync(cookiesPath)) return cookiesPath;
-  try {
-    const content = readFileSync(cookiesPath, 'utf8');
-    const lines = content.split('\n');
-    const filtered = lines.filter(line => {
-      if (line.startsWith('#') || !line.trim()) return true;
-      const domain = line.split('\t')[0] || '';
-      return domain.includes('youtube.com') ||
-        domain.includes('google.com') ||
-        domain.includes('googlevideo.com') ||
-        domain.includes('youtube-nocookie.com');
-    });
-
-    // Write filtered cookies to data/ directory to avoid triggering file watchers
-    if (!existsSync(outputDirectory)) mkdirSync(outputDirectory, { recursive: true, mode: 0o700 });
-    const newPath = join(outputDirectory, 'cookies_filtered.txt');
-    writeFileSync(newPath, filtered.join('\n'));
-    return newPath;
-  } catch (err) {
-    console.warn('⚠️ Cookie filtering failed, using raw file:', err.message);
-    return cookiesPath;
-  }
 }
 
 /**
@@ -441,7 +415,15 @@ export function cleanYtdlpError(err, fallback = 'Download failed.') {
 /**
  * Run a yt-dlp subprocess with abort + progress wiring and return its stdout text.
  */
-export async function runYtdlpExec(clean, options, { abortSignal, onProgress }) {
+export async function runYtdlpExec(clean, options, { abortSignal, onProgress, cookiePolicy, onProfile, canRotate } = {}) {
+  const { value, profileId, profileVersion } = await withYoutubeCookies(clean, { ...cookiePolicy, signal: abortSignal, canRotate }, ({ cookiesPath }) =>
+    runYtdlpProcess(clean, { ...options, ...(cookiesPath ? { cookies: cookiesPath } : {}) }, { abortSignal, onProgress }));
+  onProfile?.(profileId, profileVersion);
+  return value;
+}
+
+export async function runYtdlpProcess(clean, options, { abortSignal, onProgress }) {
+  abortSignal?.throwIfAborted();
   const args = ytdlpArguments({ ...options, ignoreConfig: true });
   const subprocess = spawn(ytdlpExecutable(), [...args, '--', clean], {
     shell: false, stdio: ['ignore', 'pipe', 'pipe'],
@@ -474,7 +456,10 @@ export async function runYtdlpExec(clean, options, { abortSignal, onProgress }) 
     const lines = (progressLine + text).split(/\r?\n/);
     progressLine = lines.pop();
     for (const line of lines) {
-      if (line.startsWith('[')) onProgress(redactTransportText(line));
+      if (line.startsWith('[')) {
+        const safe = options.cookies ? line.replaceAll(options.cookies, '[cookie profile]') : line;
+        onProgress(redactTransportText(safe));
+      }
     }
   });
 
@@ -822,7 +807,7 @@ export async function downloadTorrent(magnetUrl, onProgress = null, abortSignal 
  * Download a URL using the best method available.
  * For playlists, skips unavailable videos instead of crashing.
  */
-export async function downloadFile(url, format = 'video', quality = 'best', cookiesPath = null, onProgress = null, abortSignal = null, isLive = false, skipZip = false, onBatchComplete = null, startBatchIndex = 0, audioLanguage = 'original') {
+export async function downloadFile(url, format = 'video', quality = 'best', cookiePolicy = null, onProgress = null, abortSignal = null, isLive = false, skipZip = false, onBatchComplete = null, startBatchIndex = 0, audioLanguage = 'original') {
   ensureTmpDir();
 
   const clean = cleanUrl(url);
@@ -838,7 +823,7 @@ export async function downloadFile(url, format = 'video', quality = 'best', cook
   const h = d.getHours().toString().padStart(2, '0');
   const m = d.getMinutes().toString().padStart(2, '0');
   const s = d.getSeconds().toString().padStart(2, '0');
-  const baseName = `${day}${h}${m}${s}`;
+  const baseName = `${day}${h}${m}${s}-${randomUUID().slice(0, 8)}`;
 
   const localPath = join(TMP_DIR, `${baseName}.tmp`);
 
@@ -863,9 +848,6 @@ export async function downloadFile(url, format = 'video', quality = 'best', cook
     isPlaylistUrl,
   });
 
-  if (cookiesPath && existsSync(cookiesPath)) {
-    options.cookies = cookiesPath;
-  }
 
   const finalizeFiles = async () => {
     const files = readdirSync(TMP_DIR).filter(f => f.startsWith(`${baseName} - `));
@@ -910,7 +892,10 @@ export async function downloadFile(url, format = 'video', quality = 'best', cook
   };
 
   try {
-    await runYtdlpExec(clean, options, { abortSignal, onProgress });
+    await runYtdlpExec(clean, options, {
+      abortSignal, onProgress, cookiePolicy,
+      canRotate: () => !readdirSync(TMP_DIR).some(name => name.startsWith(`${baseName} - `) && !name.endsWith('.part')),
+    });
     return await finalizeFiles();
   } catch (err) {
     if (abortSignal?.aborted) throw new Error('Download was cancelled by user.');
@@ -928,6 +913,7 @@ export async function downloadFile(url, format = 'video', quality = 'best', cook
       console.warn(`⚠️ yt-dlp exited with an error, but ${files.length} files were downloaded successfully. Continuing. Error:`, cleanYtdlpError(err));
       return await finalizeFiles();
     }
+    if (err instanceof CookieProfileError || err.code === 'STORE_UNAVAILABLE') throw err;
     throw new Error(cleanYtdlpError(err));
   }
 }
@@ -938,7 +924,7 @@ export async function downloadFile(url, format = 'video', quality = 'best', cook
  * --print-json. Used by the Bastyon Uploader to build an editable draft post.
  * Playlist and torrent/direct-file URLs are rejected up front.
  */
-export async function downloadWithMetadata(url, { format = 'video', quality = 'best', audioLanguage = 'original', cookiesPath = null, onProgress = null, abortSignal = null, outputDir = null } = {}) {
+export async function downloadWithMetadata(url, { format = 'video', quality = 'best', audioLanguage = 'original', cookiePolicy = null, onProfile = null, onProgress = null, abortSignal = null, outputDir = null } = {}) {
   ensureTmpDir();
 
   const clean = cleanUrl(url);
@@ -964,15 +950,13 @@ export async function downloadWithMetadata(url, { format = 'video', quality = 'b
     isPlaylistUrl: false,
     printJson: true,
   });
-  if (cookiesPath && existsSync(cookiesPath)) {
-    options.cookies = cookiesPath;
-  }
 
   let stdoutText;
   try {
-    stdoutText = await runYtdlpExec(clean, options, { abortSignal, onProgress });
+    stdoutText = await runYtdlpExec(clean, options, { abortSignal, onProgress, cookiePolicy, onProfile });
   } catch (err) {
     if (abortSignal?.aborted) throw new Error('Download was cancelled by user.');
+    if (err instanceof CookieProfileError || err.code === 'STORE_UNAVAILABLE') throw err;
     throw new Error(cleanYtdlpError(err));
   }
 

@@ -1,3 +1,4 @@
+import { validateProfileOrder } from '../cookie-selection.js';
 import { DRIVE_DATA_DIR as DATA_DIR } from '../runtime-paths.js';
 /**
  * Google Drive Auto watcher store — persisted in data/gdrive-watchers.json.
@@ -199,6 +200,8 @@ export function validateWatcherInput(data, { partial = false } = {}) {
     out.playlistAddAt = input.playlistAddAt;
   }
 
+  if (input.cookieProfileIds !== undefined) out.cookieProfileIds = validateProfileOrder(input.cookieProfileIds);
+
   return out;
 }
 
@@ -278,6 +281,7 @@ export function createWatcher(data) {
   const now = Date.now();
   const watcher = {
     ...initialWatcherState(clean.playlistAddAt || WATCHER_DEFAULTS.playlistAddAt),
+    cookieProfileIds: clean.cookieProfileIds ?? null,
     id: `gdwatch_${now}_${randomUUID().slice(0, 8)}`,
     type: clean.type,
     name: clean.name,

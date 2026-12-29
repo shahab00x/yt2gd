@@ -9,17 +9,7 @@
  * (`was_live` / `not_live` / unknown) — is kept.
  */
 
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { loadSettings } from '../settings.js';
-import {
-  DEFAULT_UA,
-  cleanUrl,
-  cleanYtdlpError,
-  runYtdlpExec,
-  filterCookies,
-} from '../downloader.js';
+import { DEFAULT_UA, cleanUrl, runYtdlpExec } from '../downloader.js';
 import { parseCollection } from '../watchers/listing.js';
 export { diffNewEntries } from '../watchers/listing.js';
 
@@ -29,36 +19,20 @@ export { diffNewEntries } from '../watchers/listing.js';
  * ids dropped SOLELY by the live/upcoming filter (used to seed them at
  * watcher-creation time so long-scheduled streams don't re-upload later).
  */
-export async function fetchSourceListing(sourceUrl, { abortSignal = null, readOnly = false } = {}) {
+export async function fetchSourceListing(sourceUrl, { abortSignal = null, readOnly = false, cookiePolicy } = {}) {
   const clean = cleanUrl(sourceUrl);
   if (!clean) throw new Error('Source URL is empty.');
-
-  const settings = loadSettings();
-  let scratch;
-  try {
-    let cookiesPath = settings.cookiesPath && existsSync(settings.cookiesPath) ? settings.cookiesPath : null;
-    if (cookiesPath) {
-      const original = cookiesPath;
-      if (readOnly) scratch = mkdtempSync(join(tmpdir(), 'yt2gd-preview-'));
-      cookiesPath = filterCookies(cookiesPath, { outputDirectory: scratch });
-      if (readOnly && cookiesPath === original) throw new Error('Could not prepare an isolated cookie file for this preview.');
-    }
-    const options = {
-      dumpSingleJson: true, flatPlaylist: true, skipDownload: true, geoBypass: true,
-      socketTimeout: 120, userAgent: DEFAULT_UA, noWarnings: true,
-      ...(cookiesPath ? { cookies: cookiesPath } : {}),
-    };
-    let stdout;
-    try {
-      stdout = await runYtdlpExec(clean, options, { abortSignal, onProgress: null });
-    } catch (err) {
-      if (abortSignal?.aborted) throw new Error('Source check was cancelled.');
-      throw new Error(cleanYtdlpError(err, 'Source check failed.'));
-    }
-    return parseCollection(stdout);
-  } finally {
-    if (scratch) rmSync(scratch, { recursive: true, force: true });
-  }
+  const options = {
+    dumpSingleJson: true, flatPlaylist: true, skipDownload: true, geoBypass: true,
+    socketTimeout: 120, userAgent: DEFAULT_UA, noWarnings: true,
+  };
+  let profileId;
+  let profileVersion;
+  const stdout = await runYtdlpExec(clean, options, {
+    abortSignal, cookiePolicy: { ...cookiePolicy, readOnly },
+    onProfile: (id, version) => { profileId = id; profileVersion = version; },
+  });
+  return { ...parseCollection(stdout), profileId, profileVersion };
 }
 
 /**
@@ -76,31 +50,14 @@ export async function fetchSourceEntries(sourceUrl, { abortSignal = null } = {})
  * the "only videos posted after watcher creation upload" rule for candidates
  * that flat listings can't date (timestamps are null in flat mode).
  */
-export async function fetchUploadDate(videoUrl, { abortSignal = null } = {}) {
+export async function fetchUploadDate(videoUrl, { abortSignal = null, cookiePolicy, onProfile } = {}) {
   const clean = cleanUrl(videoUrl);
   if (!clean) return null;
-
-  const settings = loadSettings();
-  let cookiesPath = settings.cookiesPath && existsSync(settings.cookiesPath) ? settings.cookiesPath : null;
-  if (cookiesPath) cookiesPath = filterCookies(cookiesPath);
-
-  const options = {
-    skipDownload: true,
-    noPlaylist: true,
-    print: 'upload_date',
-    socketTimeout: 60,
-    userAgent: DEFAULT_UA,
-    noWarnings: true,
-    ...(cookiesPath && existsSync(cookiesPath) ? { cookies: cookiesPath } : {}),
-  };
-
-  try {
-    const stdoutText = await runYtdlpExec(clean, options, { abortSignal, onProgress: null });
-    const match = String(stdoutText || '').match(/(\d{8})/);
-    return match ? match[1] : null;
-  } catch {
-    return null; // best-effort: callers fail open to today's behavior
-  }
+  const stdout = await runYtdlpExec(clean, {
+    skipDownload: true, noPlaylist: true, print: 'upload_date',
+    socketTimeout: 60, userAgent: DEFAULT_UA, noWarnings: true,
+  }, { abortSignal, cookiePolicy, onProfile });
+  return String(stdout || '').match(/(\d{8})/)?.[1] ?? null;
 }
 
 /** Oldest-first by publish timestamp (unknown timestamps sort first — they are older-or-unknown, retried deterministically). */

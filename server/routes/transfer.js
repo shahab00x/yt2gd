@@ -131,16 +131,6 @@ router.post('/', trackWork(async (req, res) => {
     sendSSE('status', { phase: 'download', message: 'Starting download…' });
     updateTransferStatus(transferId, 'downloading');
 
-    // Resolve and filter cookies path from settings
-    let cookiesPath = settings.cookiesPath && existsSync(settings.cookiesPath)
-      ? settings.cookiesPath
-      : null;
-    
-    if (cookiesPath) {
-      const { filterCookies } = await import('../services/downloader.js');
-      cookiesPath = filterCookies(cookiesPath);
-    }
-
     const defaultTorrentMode = settings.torrentMode || 'zip';
     const effectiveTorrentMode = torrentMode || defaultTorrentMode;
     const skipZip = effectiveTorrentMode === 'folder';
@@ -168,7 +158,7 @@ router.post('/', trackWork(async (req, res) => {
       }, signal, batch.files);
     };
 
-    const downloadResult = await downloadFile(url, format, quality, cookiesPath, (line) => {
+    const downloadResult = await downloadFile(url, format, quality, null, (line) => {
       sendSSE('progress', { phase: 'download', line });
     }, signal, isLive, skipZip, onBatchComplete, startBatchIndex, audioLanguage);
 

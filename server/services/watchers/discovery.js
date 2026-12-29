@@ -8,7 +8,7 @@ function sameCatalog(previous, next) {
   return ids.size === next.length && next.every(id => ids.has(id));
 }
 
-export function planDiscovery(watcher, input, { now = Date.now(), profileId = null, confirm } = {}) {
+export function planDiscovery(watcher, input, { now = Date.now(), profileId = null, profileVersion = null, confirm } = {}) {
   const listing = normalizeListing(input);
   const baseline = watcher.baselineStatus === 'awaiting' || watcher.seeded === false || (!watcher.baselineStatus && !watcher.seeded);
   const known = new Set(watcher.seenVideoIds || []);
@@ -16,8 +16,9 @@ export function planDiscovery(watcher, input, { now = Date.now(), profileId = nu
   const discovered = listing.entries.filter(entry => !known.has(entry.videoId));
   const priorIds = watcher.acceptedListingIds;
   const size = listing.listingIds.length;
-  const catalogChanged = !baseline && Array.isArray(priorIds) &&
-    (watcher.acceptedProfileId ?? null) !== profileId && !sameCatalog(priorIds, listing.listingIds);
+  const profileChanged = (watcher.acceptedProfileId ?? null) !== profileId ||
+    Boolean(profileVersion && watcher.acceptedProfileVersion && watcher.acceptedProfileVersion !== profileVersion);
+  const catalogChanged = !baseline && Array.isArray(priorIds) && profileChanged && !sameCatalog(priorIds, listing.listingIds);
   const shrink = !baseline && highWater >= minShrinkHistory && size < highWater / 2;
 
   let reason;
@@ -44,7 +45,7 @@ export function planDiscovery(watcher, input, { now = Date.now(), profileId = nu
       baselineStatus: 'ready', baselineAt: baseline || reseed ? now : watcher.baselineAt ?? null,
       baselineMode: null, seeded: true, pendingReview: null,
       lastEntryCount: size, maxEntriesSeen: shrink || reseed ? size : Math.max(highWater, size),
-      acceptedListingIds: listing.listingIds, acceptedProfileId: profileId,
+      acceptedListingIds: listing.listingIds, acceptedProfileId: profileId, acceptedProfileVersion: profileVersion,
     },
   };
 }

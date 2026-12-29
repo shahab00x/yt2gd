@@ -10,6 +10,8 @@ export function watcherStateSummary(watcher) {
       (earliest === null || nextAttemptAt < earliest) ? nextAttemptAt : earliest, null,
   );
   return {
+    cookieProfileIds: watcher.cookieProfileIds ?? null,
+    acceptedProfileId: watcher.acceptedProfileId ?? null,
     baselineStatus: watcher.pendingReview ? 'review' : watcher.baselineStatus || (watcher.seeded ? 'ready' : 'awaiting'),
     baselineAt: watcher.baselineAt ?? null,
     lastSuccessAt: watcher.lastSuccessAt ?? null,

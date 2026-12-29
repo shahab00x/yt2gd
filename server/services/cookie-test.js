@@ -1,10 +1,10 @@
-import { runYtdlpExec } from './downloader.js';
+import { runYtdlpProcess } from './downloader.js';
 
 const sampleUrl = 'https://www.youtube.com/watch?v=BaW_jenozKc';
 
 export async function testCookieProfile({ cookiesPath }) {
   const metadata = async cookies => {
-    const stdout = await runYtdlpExec(sampleUrl, {
+    const stdout = await runYtdlpProcess(sampleUrl, {
       dumpSingleJson: true, skipDownload: true, noPlaylist: true, socketTimeout: 15, retries: 0,
       ...(cookies ? { cookies } : {}),
     }, { abortSignal: AbortSignal.timeout(25_000) });

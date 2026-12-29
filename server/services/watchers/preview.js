@@ -72,9 +72,9 @@ export function createWatcherPreviews(watchers, kind, defaults = {}) {
         resetBaseline(next, { futureOnly: change.action === 'reset', now: now() });
         Object.assign(next, change.clean);
       }
-      listing = await fetchListing(next.sourceUrl, { readOnly: true });
+      listing = await fetchListing(next.sourceUrl, { readOnly: true, cookiePolicy: { ids: next.cookieProfileIds } });
       discovery = planDiscovery(next, listing, {
-        confirm: change.decision || 'accept', now: now(), profileId: listing.profileId ?? null,
+        confirm: change.decision || 'accept', now: now(), profileId: listing.profileId ?? null, profileVersion: listing.profileVersion ?? null,
       });
       ranked = assignDiscoveryRanks(next, discovery, now());
       const classification = classifyDelivery(next, ranked.jobs, { now: now(), kind });
@@ -109,7 +109,7 @@ export function createWatcherPreviews(watchers, kind, defaults = {}) {
   function fingerprint(watcher, change, planned) {
     return digest({
       watcherId: watcher.id, configVersion: watcher.configVersion, sourceRevision: watcher.sourceRevision,
-      change, profileId: planned.listing?.profileId ?? null, counts: planned.counts,
+      change, profileId: planned.listing?.profileId ?? null, profileVersion: planned.listing?.profileVersion ?? null, counts: planned.counts,
       items: planned.items.map(({ title, ...item }) => item), fileIds: planned.affectedFiles.map(file => file.id),
     });
   }

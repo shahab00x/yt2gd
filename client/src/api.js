@@ -40,6 +40,7 @@ async function request(method, path, body = null, options = {}) {
     const err = new Error(data.error || `HTTP ${res.status}`);
     err.status = res.status;
     err.code = data.code;
+    if (Array.isArray(data.watchers)) err.details = { watchers: data.watchers };
     throw err;
   }
   if (path === '/auth/login') csrfToken = data.csrfToken;
@@ -56,6 +57,23 @@ export const api = {
   transfer: (url, format, quality, isLive, torrentMode, startBatchIndex = 0, uploadToDrive = true, audioLanguage = 'original') => request('POST', '/transfer', { url, format, quality, isLive, torrentMode, startBatchIndex, uploadToDrive, audioLanguage }),
   cancelTransfer: (transferId = null) => request('POST', '/transfer/cancel', transferId ? { transferId } : null),
   getInfo: () => request('GET', '/auth/info'),
+  cookieProfiles: {
+    list: () => request('GET', '/auth/cookie-profiles'),
+    create: (name, file) => {
+      const data = new FormData();
+      data.append('name', name);
+      data.append('cookies', file);
+      return request('POST', '/auth/cookie-profiles', data);
+    },
+    replace: (id, file) => {
+      const data = new FormData();
+      data.append('cookies', file);
+      return request('PUT', `/auth/cookie-profiles/${id}`, data);
+    },
+    remove: id => request('DELETE', `/auth/cookie-profiles/${id}`),
+    order: ids => request('PUT', '/auth/cookie-profiles/order', { ids }),
+    test: id => request('POST', `/auth/cookie-profiles/${id}/test`),
+  },
   getCookiesStatus: () => request('GET', '/auth/cookies/status'),
   deleteCookies: () => request('DELETE', '/auth/cookies'),
   getTransferList: () => request('GET', '/transfer/list'),

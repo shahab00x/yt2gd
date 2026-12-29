@@ -1,6 +1,5 @@
 import { existsSync, statSync } from 'node:fs';
-import { loadSettings } from '../settings.js';
-import { filterCookies, downloadWithMetadata } from '../downloader.js';
+import { downloadWithMetadata } from '../downloader.js';
 import { createWatcherRunner, createWatcherTicker, WatcherRunError } from '../watchers/runner.js';
 import * as vault from './vault.js';
 import * as accounts from './accounts.js';
@@ -31,14 +30,12 @@ export function runWatcherCheck(id, {
       result.reason = 'vault_locked';
       return;
     }
-    const settings = loadSettings();
     drafts.listDrafts();
     const account = getAccount(check().accountId);
     if (!account) {
       result.setupError = 'The selected Bastyon account is unavailable.';
       return;
     }
-    const cookiesPath = settings.cookiesPath && existsSync(settings.cookiesPath) ? filterCookies(settings.cookiesPath) : null;
 
     for (const job of [...context.jobs].sort((a, b) => a.rank - b.rank)) {
       const current = check();
@@ -69,7 +66,8 @@ export function runWatcherCheck(id, {
           });
           storeJob(job.id, { phase: 'downloading', draftId: draft.id, configVersion: current.configVersion });
           const meta = await downloadVideo(job.url, {
-            format: next.format, quality: next.quality, audioLanguage: next.audioLanguage, cookiesPath, abortSignal: signal,
+            format: next.format, quality: next.quality, audioLanguage: next.audioLanguage, cookiePolicy: { ids: next.cookieProfileIds, preferred: ready.profileId },
+            onProfile: profileId => storeJob(job.id, { profileId }), abortSignal: signal,
             outputDir: drafts.draftStagingDir(draft.id),
           });
           const fileSize = existsSync(meta.filePath) ? statSync(meta.filePath).size : 0;

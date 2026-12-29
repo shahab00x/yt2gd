@@ -1,3 +1,4 @@
+import { manageCookieProfiles } from './cookie-profiles.js';
 import { api } from '../api.js';
 import { operationKey, watchDeployment } from './deployment-status.js';
 
@@ -93,21 +94,15 @@ export function renderSettings(username, onNavigate) {
 
         <!-- yt-dlp Cookies Card -->
         <div class="card fade-up" style="animation-delay:0.1s;">
-          <div class="card-title">🍪 yt-dlp Cookies</div>
-          <p style="color:var(--text-secondary); font-size:0.9rem; margin-bottom:16px;">
-            Upload a <code style="background:var(--bg-elevated);padding:2px 6px;border-radius:4px;">cookies.txt</code>
-            file exported from your browser to allow yt-dlp to bypass age restrictions and bot checks on YouTube.
-          </p>
-
-          <div id="cookies-status-msg" style="margin-bottom:14px;"></div>
-
-          <div style="display:flex; gap:12px; align-items:center; flex-wrap:wrap;">
-            <input id="cookies-file-input" type="file" accept=".txt" style="display:none;" />
-            <button id="cookies-upload-btn" class="btn btn-ghost">📂 Upload cookies.txt</button>
-            <button id="cookies-remove-btn" class="btn btn-ghost" style="color:var(--error); display:none;">🗑 Remove Cookies</button>
-          </div>
-
-          <div id="cookies-result" style="margin-top:12px; display:none;"></div>
+          <div class="card-title">YouTube cookie profiles</div>
+          <p class="hint">Upload a Netscape cookies.txt file. Profiles are tried in the order below unless a watcher has its own selection.</p>
+          <div id="cookies-profiles"></div>
+          <form id="cookies-create" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px">
+            <label>Profile name <input class="form-control" name="name" required /></label>
+            <label>Cookie file <input class="form-control" name="cookies" type="file" accept=".txt,text/plain" required /></label>
+            <button class="btn btn-ghost" type="submit">Add profile</button>
+          </form>
+          <p id="cookies-result" class="hint" role="status"></p>
         </div>
 
         <!-- yt-dlp Engine Card -->
@@ -226,68 +221,8 @@ export function renderSettings(username, onNavigate) {
     }
   });
 
-  // --- Cookies section ---
-  const cookiesStatusMsg = document.getElementById('cookies-status-msg');
-  const cookiesResult = document.getElementById('cookies-result');
-  const cookiesRemoveBtn = document.getElementById('cookies-remove-btn');
-  const cookiesFileInput = document.getElementById('cookies-file-input');
-  const cookiesUploadBtn = document.getElementById('cookies-upload-btn');
-
-  function setCookiesStatus(hasCookies) {
-    if (hasCookies) {
-      cookiesStatusMsg.innerHTML = '<span class="badge badge-success">✅ cookies.txt is active</span>';
-      cookiesRemoveBtn.style.display = 'inline-flex';
-    } else {
-      cookiesStatusMsg.innerHTML = '<span class="badge" style="background:var(--bg-elevated);color:var(--text-secondary);">No cookies uploaded</span>';
-      cookiesRemoveBtn.style.display = 'none';
-    }
-  }
-
-  api.getCookiesStatus().then(s => setCookiesStatus(s.hasCookies)).catch(() => {});
-
-  cookiesUploadBtn.addEventListener('click', () => cookiesFileInput.click());
-
-  cookiesFileInput.addEventListener('change', async () => {
-    const file = cookiesFileInput.files[0];
-    if (!file) return;
-
-    cookiesUploadBtn.disabled = true;
-    cookiesUploadBtn.innerHTML = '<span class="spinner"></span>';
-    console.log('[SETTINGS] Cookie upload initiated for file:', file.name, 'size:', file.size);
-    try {
-      await api.uploadCookies(file);
-      console.log('[SETTINGS] Cookie upload successful.');
-      setCookiesStatus(true);
-      cookiesResult.className = 'alert alert-success';
-      cookiesResult.textContent = '✅ cookies.txt uploaded successfully.';
-      cookiesResult.style.display = 'flex';
-    } catch (err) {
-      cookiesResult.className = 'alert alert-error';
-      cookiesResult.textContent = '❌ ' + err.message;
-      cookiesResult.style.display = 'flex';
-    } finally {
-      cookiesUploadBtn.disabled = false;
-      cookiesUploadBtn.textContent = '📂 Upload cookies.txt';
-      cookiesFileInput.value = '';
-    }
-  });
-
-  cookiesRemoveBtn.addEventListener('click', async () => {
-    cookiesRemoveBtn.disabled = true;
-    try {
-      await api.deleteCookies();
-      setCookiesStatus(false);
-      cookiesResult.className = 'alert alert-success';
-      cookiesResult.textContent = '🗑 Cookies removed.';
-      cookiesResult.style.display = 'flex';
-    } catch (err) {
-      cookiesResult.className = 'alert alert-error';
-      cookiesResult.textContent = '❌ ' + err.message;
-      cookiesResult.style.display = 'flex';
-    } finally {
-      cookiesRemoveBtn.disabled = false;
-    }
-  });
+  manageCookieProfiles(api.cookieProfiles, document.getElementById('cookies-create'),
+    document.getElementById('cookies-profiles'), document.getElementById('cookies-result'));
 
   // --- yt-dlp Engine section ---
   const ytdlpVersionBadge = document.getElementById('ytdlp-version-badge');
