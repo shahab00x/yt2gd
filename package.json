@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "NODE_OPTIONS=\"--max-http-header-size=32768\" node server/index.js",
+    "test": "node --test \"server/**/*.test.js\"",
     "build:client": "cd client && npm run build",
     "start": "NODE_OPTIONS=\"--max-http-header-size=32768\" node server/index.js",
     "postinstall": "node scripts/download-yt-dlp.js"
