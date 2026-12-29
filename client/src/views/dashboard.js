@@ -242,8 +242,8 @@ export async function renderDashboard(username, onNavigate) {
 
         <!-- History Card -->
         <div class="card fade-up" style="animation-delay: 0.1s">
-          <div class="card-title">📋 Recent Transfers</div>
-          <div id="history-container"></div>
+          <div class="card-title" id="history-title">📋 Recent Transfers</div>
+          <div id="history-container" class="scrollable-history" role="region" aria-labelledby="history-title" tabindex="0"></div>
         </div>
       </main>
     </div>

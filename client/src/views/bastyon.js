@@ -233,10 +233,12 @@ export function renderBastyon(username, onNavigate) {
         <!-- Drafts List -->
         <div class="card fade-up" style="animation-delay:0.05s;">
           <div class="card-title" style="display:flex; justify-content:space-between; align-items:center;">
-            <span>📋 Drafts</span>
+            <span id="drafts-list-title">📋 Drafts</span>
             <span id="drafts-count" class="badge" style="background:var(--bg-elevated); color:var(--text-secondary); font-size:0.7rem;"></span>
           </div>
-          <div id="drafts-list-container"><p class="hint" style="padding:12px 0;">Loading drafts…</p></div>
+          <div id="drafts-list-container" class="scrollable-history" role="region" aria-labelledby="drafts-list-title" tabindex="0">
+            <p class="hint" style="padding:12px 0;">Loading drafts…</p>
+          </div>
         </div>
 
         <!-- Storage -->

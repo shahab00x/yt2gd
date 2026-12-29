@@ -416,6 +416,16 @@ body::before {
 }
 
 /* ---- History ---- */
+.scrollable-history {
+  max-height: min(24rem, 42dvh);
+  overflow-y: auto;
+}
+
+.scrollable-history:focus-visible {
+  outline: 2px solid var(--accent-light);
+  outline-offset: 2px;
+}
+
 .history-list {
   display: flex;
   flex-direction: column;
