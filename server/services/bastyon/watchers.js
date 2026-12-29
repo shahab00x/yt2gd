@@ -24,6 +24,8 @@ import { quotaStatus } from '../watchers/ordering.js';
 export { quotaWindowMs } from '../watchers/ordering.js';
 import { watcherStateSummary } from '../watchers/summary.js';
 import { AUDIO_LANGUAGES } from '../downloader.js';
+import { POST_DEFAULTS, postOptions, validatePostOptions } from './composition.js';
+import { MAX_TAGS } from './constants.js';
 
 const WATCHERS_PATH = join(DATA_DIR, 'bastyon-watchers.json');
 
@@ -57,8 +59,6 @@ export const POLL_GUARD = { minHistory: 20, minRatio: 0.5 };
 
 const LEGACY_SEEN_CAP = 2000;
 const MAX_RECENT_ERRORS = 20;
-/** Platform post tag limit — applies to default tags and the merged total. */
-export const MAX_TAGS = 15;
 export const MAX_TAG_LENGTH = 60;
 
 export class WatcherValidationError extends Error {
@@ -207,6 +207,12 @@ export function validateWatcherInput(data, { partial = false } = {}) {
     out.playlistAddAt = input.playlistAddAt;
   }
 
+  const postFields = Object.keys(POST_DEFAULTS).filter(key => input[key] !== undefined);
+  if (partial) {
+    for (const key of postFields) out[key] = input[key];
+  } else {
+    Object.assign(out, validatePostOptions(input));
+  }
   return out;
 }
 
@@ -255,6 +261,7 @@ export function toSummary(w) {
     limitWindowHours: w.limitWindowHours ?? WATCHER_DEFAULTS.limitWindowHours,
     enabled: w.enabled,
     defaultTags: w.defaultTags || [],
+    ...postOptions(w),
     seeded: w.seeded,
     configVersion: w.configVersion ?? 1,
     sourceRevision: w.sourceRevision ?? 1,
@@ -281,7 +288,8 @@ export function listWatchers({ summaries = true } = {}) {
 }
 
 export function getWatcher(id) {
-  return repository.read().watchers.find((w) => w.id === id && !w.deletedAt) || null;
+  const watcher = repository.read().watchers.find((w) => w.id === id && !w.deletedAt);
+  return watcher ? { ...watcher, ...postOptions(watcher) } : null;
 }
 
 export function createWatcher(data) {
@@ -306,6 +314,7 @@ export function createWatcher(data) {
     limitWindowHours: clean.limitWindowHours ?? WATCHER_DEFAULTS.limitWindowHours,
     enabled: clean.enabled ?? WATCHER_DEFAULTS.enabled,
     defaultTags: clean.defaultTags || [],
+    ...postOptions(clean),
     seeded: false,
     uploadLog: [],
     recentErrors: [],
@@ -332,6 +341,7 @@ export function updateWatcher(id, patch, { operator = true, version, apply } = {
       data.sourceUrl ??= watcher.sourceUrl;
     }
     const clean = validateWatcherInput(data, { partial: true });
+    validatePostOptions({ ...watcher, ...clean });
     const identity = clean.sourceUrl === undefined ? watcher.sourceIdentity : sourceIdentity(clean.type, clean.sourceUrl);
     if (identity !== watcher.sourceIdentity) {
       resetBaseline(watcher, { futureOnly: false });

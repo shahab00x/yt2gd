@@ -32,3 +32,5 @@ export const TESTNET = {
 export const DUST_THRESHOLD = 700;       // Satoshis (0.00000700 PKOIN)
 export const DEFAULT_FEE = 1000;         // Satoshis (0.00001000 PKOIN)
 export const MAX_PAYLOAD_SIZE = 60_000;  // Bytes (60 KB)
+
+export const MAX_TAGS = 15;

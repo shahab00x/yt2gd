@@ -17,7 +17,8 @@ import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import axios from 'axios';
 import { Account } from './crypto.js';
-import { buildPayload } from './payload.js';
+import { serializePayload } from './payload.js';
+import { buildDraftPayload } from './composition.js';
 import { buildAndSignPostTransaction } from './transaction.js';
 import { BastyonRpcClient } from './rpc.js';
 import { uploadVideo, MediaUploadError } from './media.js';
@@ -70,6 +71,8 @@ export async function publishDraftById(draftId, { abortSignal = null, onEvent = 
   if (!draft.accountId) {
     throw badRequest('Select a Bastyon account for this draft first.');
   }
+
+  serializePayload(buildDraftPayload(draft));
 
   const accountRecord = accounts.getAccountById(draft.accountId);
   if (!accountRecord) throw badRequest('Account no longer exists. Re-assign this draft to another account.');
@@ -174,14 +177,7 @@ export async function publishDraftById(draftId, { abortSignal = null, onEvent = 
     }
 
     // 6. Payload + transaction
-    const payload = buildPayload({
-      message: draft.description || draft.title || '',
-      caption: draft.title || '',
-      tags: draft.tags || [],
-      images,
-      url: peertubeUrl,
-      language: 'en',
-    });
+    const payload = buildDraftPayload(draft, { images, url: peertubeUrl });
     const signedTx = buildAndSignPostTransaction({ account, utxos, payload, txType: 'video' });
 
     drafts.getDraft(draftId);

@@ -11,6 +11,7 @@ test('locked discovery persists pending jobs, enforces overlap and stops stale d
   const f = createFixture(t);
   const clock = createClock(Date.now());
   const watchers = await import('../bastyon/watchers.js');
+  const drafts = await import('../bastyon/drafts.js');
   const { runWatcherCheck } = await import('../bastyon/scheduler.js');
   const w = watchers.createWatcher({
     type: 'playlist', name: 'fixture watcher', accountId: 'fixture',
@@ -29,7 +30,7 @@ test('locked discovery persists pending jobs, enforces overlap and stops stale d
     downloadVideo: async (url, { outputDir }) => {
       downloads++;
       if (deferred) await deferred;
-      return { title: 'fixture staged title', filePath: f.write(outputDir + '/fake.mp4', 'synthetic'), originalUrl: url };
+      return { title: 'fixture staged title', description: 'copied text', tags: ['tag'], filePath: f.write(outputDir + '/fake.mp4', 'synthetic'), originalUrl: url };
     },
     publishVideo: async () => ({ txid: 'fixture-' + (++publications) }),
   };
@@ -44,7 +45,12 @@ test('locked discovery persists pending jobs, enforces overlap and stops stale d
 
   unlocked = true;
   await runWatcherCheck(w.id, options);
-  assert.equal(watchers.findJob(w.id, B.videoId).phase, 'succeeded');
+  const published = watchers.findJob(w.id, B.videoId);
+  assert.equal(published.phase, 'succeeded');
+  const staged = drafts.getDraft(published.draftId);
+  assert.equal(staged.description, 'copied text\n\n🔗 Original: https://www.youtube.com/watch?v=' + B.videoId);
+  assert.equal(staged.sourceMetadata.description, 'copied text');
+  assert.deepEqual(staged.tags, ['tag']);
   assert.equal(downloads, 1);
   assert.equal(publications, 1);
 

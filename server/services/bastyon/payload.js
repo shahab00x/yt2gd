@@ -56,7 +56,7 @@ export function computeContentHash(payload) {
  * Convert PostPayload to the dictionary format expected by Bastyon node RPC params[1].
  * Note: tags and images arrays are JSON-stringified within the dict.
  */
-export function serializePayload(payload) {
+export function inspectPayload(payload) {
   const result = {
     m: payload.message,
     l: payload.language || 'en',
@@ -72,12 +72,18 @@ export function serializePayload(payload) {
   if (payload.txidEdit) result.txidEdit = payload.txidEdit;
   if (payload.txidRepost) result.txidRepost = payload.txidRepost;
 
-  // Validate JSON payload size limit
-  const jsonBytes = Buffer.byteLength(JSON.stringify(result), 'utf-8');
-  if (jsonBytes > MAX_PAYLOAD_SIZE) {
-    throw new PayloadTooLargeError(
-      `Post payload size ${jsonBytes} bytes exceeds maximum allowed limit of ${MAX_PAYLOAD_SIZE} bytes.`
+  return { result, bytes: Buffer.byteLength(JSON.stringify(result), 'utf8') };
+}
+
+export function serializePayload(payload) {
+  const { result, bytes } = inspectPayload(payload);
+  if (bytes > MAX_PAYLOAD_SIZE) {
+    const error = new PayloadTooLargeError(
+      `Post payload is ${bytes} bytes. Shorten the post to fit the ${MAX_PAYLOAD_SIZE}-byte limit.`
     );
+    error.statusCode = 400;
+    error.code = 'PAYLOAD_TOO_LARGE';
+    throw error;
   }
   return result;
 }

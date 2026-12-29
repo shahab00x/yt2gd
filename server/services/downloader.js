@@ -1005,5 +1005,7 @@ export async function downloadWithMetadata(url, { format = 'video', quality = 'b
     tags,
     thumbnail: String(metadata.thumbnail || ''),
     originalUrl: String(metadata.original_url || metadata.webpage_url || clean),
+    videoUrl: String(metadata.webpage_url || clean),
+    videoId: String(metadata.id || '') || undefined,
   };
 }

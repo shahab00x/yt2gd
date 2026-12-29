@@ -8,32 +8,9 @@ import * as drafts from './drafts.js';
 import * as watchers from './watchers.js';
 import { fetchSourceListing, fetchUploadDate } from './monitor.js';
 import { publishDraftById } from './publisher.js';
+import { composePost } from './composition.js';
 
 const run = createWatcherRunner(watchers, 'bastyon');
-
-export function mergeTags(defaultTags, videoTags) {
-  const out = [];
-  const seen = new Set();
-  for (const t of [...(defaultTags || []), ...(videoTags || [])]) {
-    if (typeof t !== 'string') continue;
-    const clean = t.trim();
-    if (!clean || seen.has(clean.toLowerCase())) continue;
-    seen.add(clean.toLowerCase());
-    out.push(clean);
-    if (out.length >= MAX_TAGS) break;
-  }
-  return out;
-}
-
-/** Append a "link to the original" footer (idempotent). */
-export function appendOriginalLink(description, originalUrl) {
-  const desc = String(description || '');
-  const url = String(originalUrl || '');
-  if (!url) return desc;
-  if (desc.includes(url)) return desc;
-  const footer = `🔗 Original: ${url}`;
-  return desc ? `${desc}\n\n${footer}` : footer;
-}
 
 export function runWatcherCheck(id, {
   fetchListing = fetchSourceListing,
@@ -80,7 +57,7 @@ export function runWatcherCheck(id, {
       let dispatched = false;
       try {
         if (!draft || !draft.filePath || !existsSync(draft.filePath)) {
-          draft = drafts.createDraft({
+          draft ||= drafts.createDraft({
             sourceUrl: job.url, accountId: next.accountId, accountName: account.name || next.accountName,
             status: 'downloading', watcherId: id, jobId: job.id,
           });
@@ -90,10 +67,18 @@ export function runWatcherCheck(id, {
             outputDir: drafts.draftStagingDir(draft.id),
           });
           const fileSize = existsSync(meta.filePath) ? statSync(meta.filePath).size : 0;
+          let fields = {};
+          if (draft.status === 'downloading') {
+            const sourceMetadata = {
+              videoId: meta.videoId ?? job.videoId, originalUrl: meta.videoUrl ?? meta.originalUrl ?? job.url,
+              title: meta.title || '', description: meta.description || '', tags: meta.tags || [],
+            };
+            draft = drafts.updateDraft(draft.id, { filePath: meta.filePath, fileSize, sourceMetadata });
+            const post = composePost(next, sourceMetadata);
+            fields = { title: sourceMetadata.title.trim(), description: post.message, tags: post.tags };
+          }
           draft = drafts.updateDraft(draft.id, {
-            status: 'draft', filePath: meta.filePath, fileSize, title: meta.title,
-            description: appendOriginalLink(meta.description, meta.originalUrl),
-            tags: mergeTags(next.defaultTags, meta.tags), thumbnailUrl: meta.thumbnail, error: '',
+            ...fields, status: 'draft', filePath: meta.filePath, fileSize, thumbnailUrl: meta.thumbnail, error: '',
           });
           storeJob(job.id, { phase: 'staged', draftId: draft.id, nextAttemptAt: null });
         }
@@ -117,10 +102,15 @@ export function runWatcherCheck(id, {
           throw error;
         }
         if (error.code === 'STORE_UNAVAILABLE') throw error;
+        if (['INVALID_POST_TEXT', 'PAYLOAD_TOO_LARGE'].includes(error.code) && draft?.filePath) {
+          drafts.updateDraft(draft.id, { status: 'failed', error: error.message });
+          fail(job, error, { phase: 'review', errorCode: error.code, quotaReserved: false, draftId: draft.id });
+          continue;
+        }
         if (!dispatched && draft?.status === 'downloading') drafts.deleteDraft(draft.id);
         fail(job, error, dispatched
           ? { phase: 'review', errorCode: 'PUBLICATION_UNKNOWN' }
-          : { phase: 'retry_wait', nextAttemptAt: now() + 60_000, draftId: null, errorCode: 'DOWNLOAD_FAILED' });
+          : { phase: 'retry_wait', nextAttemptAt: now() + 60_000, draftId: draft?.status === 'downloading' ? null : draft?.id, errorCode: 'DOWNLOAD_FAILED' });
       }
     }
   });

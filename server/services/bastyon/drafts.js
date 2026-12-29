@@ -37,6 +37,7 @@ export function createDraft(data) {
     status: data.status || 'draft',
     ...(data.jobId ? { jobId: data.jobId, watcherId: data.watcherId } : {}),
     sourceUrl: data.sourceUrl || '',
+    ...(data.sourceMetadata ? { sourceMetadata: data.sourceMetadata } : {}),
     accountId: data.accountId || null,
     accountName: data.accountName || '',
     title: data.title || '',
