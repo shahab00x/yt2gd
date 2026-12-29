@@ -1,11 +1,23 @@
-import axios from 'axios';
-
 /**
  * Thin API client that wraps fetch calls.
  * Always sends cookies (session) with each request.
  */
 
 const BASE = '/api';
+const readMethods = new Set(['GET', 'HEAD', 'OPTIONS']);
+let csrfToken;
+let tokenRequest;
+
+function getCsrfToken() {
+  if (csrfToken) return Promise.resolve(csrfToken);
+  tokenRequest ??= request('GET', '/auth/csrf', null, { cache: 'no-store', signal: AbortSignal.timeout(8000) })
+    .then(data => {
+      if (!data.csrfToken) throw new Error('Could not obtain a security token.');
+      return (csrfToken = data.csrfToken);
+    })
+    .finally(() => { tokenRequest = undefined; });
+  return tokenRequest;
+}
 
 async function request(method, path, body = null, options = {}) {
   const opts = {
@@ -14,18 +26,24 @@ async function request(method, path, body = null, options = {}) {
     ...options,
     headers: { ...options.headers }
   };
-  if (body) {
+  if (!readMethods.has(method)) opts.headers['X-CSRF-Token'] = await getCsrfToken();
+  if (body instanceof FormData) {
+    opts.body = body;
+  } else if (body !== null) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
   }
   const res = await fetch(`${BASE}${path}`, opts);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 || data.code === 'CSRF_INVALID') csrfToken = undefined;
     const err = new Error(data.error || `HTTP ${res.status}`);
     err.status = res.status;
     err.code = data.code;
     throw err;
   }
+  if (path === '/auth/login') csrfToken = data.csrfToken;
+  if (path === '/auth/logout') csrfToken = undefined;
   return data;
 }
 
@@ -61,14 +79,7 @@ export const api = {
   uploadCookies: async (file) => {
     const formData = new FormData();
     formData.append('cookies', file);
-    const res = await fetch(`${BASE}/auth/cookies`, {
-      method: 'POST',
-      credentials: 'include',
-      body: formData,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    return data;
+    return request('POST', '/auth/cookies', formData);
   },
 
   /**

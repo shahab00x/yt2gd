@@ -5,6 +5,7 @@ import { existsSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { readFile } from 'fs/promises';
+import { newCsrfToken } from '../services/request-security.js';
 import { DATA_DIR } from '../services/runtime-paths.js';
 import { trackWork } from '../services/deployment/drain.js';
 import { loadSettings, updateGdriveSettings, updateCookiesPath } from '../services/settings.js';
@@ -20,6 +21,11 @@ const cookiesStorage = multer.diskStorage({
 const uploadCookies = multer({ storage: cookiesStorage });
 
 const router = Router();
+
+router.get('/csrf', (req, res) => {
+  req.session.csrfToken ??= newCsrfToken();
+  res.set('Cache-Control', 'no-store').json({ csrfToken: req.session.csrfToken });
+});
 
 /**
  * POST /api/auth/login
@@ -45,8 +51,11 @@ router.post('/login', async (req, res, next) => {
       return res.status(401).json({ error: 'Invalid credentials.' });
     }
 
+    await new Promise((resolve, reject) => req.session.regenerate(err => err ? reject(err) : resolve()));
     req.session.user = { username: user.username };
-    res.json({ success: true, username: user.username });
+    req.session.csrfToken = newCsrfToken();
+    await new Promise((resolve, reject) => req.session.save(err => err ? reject(err) : resolve()));
+    res.set('Cache-Control', 'no-store').json({ success: true, username: user.username, csrfToken: req.session.csrfToken });
   } catch (err) {
     next(err);
   }
@@ -55,9 +64,13 @@ router.post('/login', async (req, res, next) => {
 /**
  * POST /api/auth/logout
  */
-router.post('/logout', (req, res) => {
-  req.session.destroy();
-  res.json({ success: true });
+router.post('/logout', (req, res, next) => {
+  const { secure, httpOnly, sameSite } = req.session.cookie;
+  req.session.destroy(err => {
+    if (err) return next(err);
+    res.clearCookie('connect.sid', { secure, httpOnly, sameSite });
+    res.json({ success: true });
+  });
 });
 
 /**

@@ -1,3 +1,4 @@
+import { redactTransportText } from '../services/transport-text.js';
 import { StoreUnavailableError } from '../services/json-repository.js';
 import { trackWork } from '../services/deployment/drain.js';
 /**
@@ -225,12 +226,13 @@ router.post('/download', trackWork(async (req, res) => {
     delete req.app.locals.bastyonActive[sessionId];
     return res.json({ success: true, draft });
   } catch (err) {
-    console.error('[Bastyon] Download failed:', err.message);
+    const message = redactTransportText(err.message);
+    console.error('[Bastyon] Download failed:', message);
     delete req.app.locals.bastyonActive[sessionId];
     if (err instanceof StoreUnavailableError) throw err;
-    draft = drafts.updateDraft(draft.id, { status: 'failed', error: err.message });
-    sendBastyonSSE(req, 'error', { draftId: draft.id, message: err.message });
-    return res.status(500).json({ error: err.message });
+    draft = drafts.updateDraft(draft.id, { status: 'failed', error: message });
+    sendBastyonSSE(req, 'error', { draftId: draft.id, message });
+    return res.status(500).json({ error: message });
   }
 }));
 

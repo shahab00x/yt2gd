@@ -14,6 +14,7 @@ import { loadSettings } from '../settings.js';
 import {
   DEFAULT_UA,
   cleanUrl,
+  cleanYtdlpError,
   runYtdlpExec,
   parseJsonEntries,
   filterCookies,
@@ -37,7 +38,6 @@ export async function fetchSourceListing(sourceUrl, { abortSignal = null } = {})
     dumpSingleJson: true,
     flatPlaylist: true,
     skipDownload: true,
-    noCheckCertificates: true,
     geoBypass: true,
     socketTimeout: 120,
     userAgent: DEFAULT_UA,
@@ -47,10 +47,10 @@ export async function fetchSourceListing(sourceUrl, { abortSignal = null } = {})
 
   let stdoutText;
   try {
-    stdoutText = await runYtdlpExec(clean, options, { url: clean, abortSignal, onProgress: null });
+    stdoutText = await runYtdlpExec(clean, options, { abortSignal, onProgress: null });
   } catch (err) {
     if (abortSignal?.aborted) throw new Error('Source check was cancelled.');
-    throw new Error(cleanYtdlpError(err));
+    throw new Error(cleanYtdlpError(err, 'Source check failed.'));
   }
 
   const root = parseSingleJson(stdoutText);
@@ -104,7 +104,6 @@ export async function fetchUploadDate(videoUrl, { abortSignal = null } = {}) {
     skipDownload: true,
     noPlaylist: true,
     print: 'upload_date',
-    noCheckCertificates: true,
     socketTimeout: 60,
     userAgent: DEFAULT_UA,
     noWarnings: true,
@@ -112,7 +111,7 @@ export async function fetchUploadDate(videoUrl, { abortSignal = null } = {}) {
   };
 
   try {
-    const stdoutText = await runYtdlpExec(clean, options, { url: clean, abortSignal, onProgress: null });
+    const stdoutText = await runYtdlpExec(clean, options, { abortSignal, onProgress: null });
     const match = String(stdoutText || '').match(/(\d{8})/);
     return match ? match[1] : null;
   } catch {
@@ -177,16 +176,6 @@ export function diffNewEntries(entries, seenSet) {
 /** Oldest-first by publish timestamp (unknown timestamps sort first — they are older-or-unknown, retried deterministically). */
 export function sortOldestFirst(entries) {
   return [...(entries || [])].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
-}
-
-function cleanYtdlpError(err) {
-  const stderr = String(err?.stderr || '');
-  if (stderr) {
-    const errorLines = stderr.split('\n').filter((l) => l.includes('ERROR:'));
-    if (errorLines.length) return errorLines.join(' | ').slice(0, 500);
-    return stderr.trim().slice(0, 500);
-  }
-  return String(err?.message || 'Source check failed.');
 }
 
 // Re-exported for unit tests (avoids importing youtube-dl-exec paths elsewhere).

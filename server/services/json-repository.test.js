@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { rmSync, statSync } from 'node:fs';
 import { test } from 'node:test';
-import { createFixture, requestApp } from '../test/helpers.js';
+import { createFixture, loginApp, requestApp } from '../test/helpers.js';
 import { createJsonRepository, isRecord } from './json-repository.js';
 
 test('new stores, existing data and interrupted atomic writes retain a complete version', t => {
@@ -82,16 +82,16 @@ test('persistence migration is repeatable and bad stores stop HTTP writes and de
   }
   const { createApp } = await import('../create-app.js');
   const app = createApp({ serveClient: false, log: { info() {}, error() {} } });
-  const login = await requestApp(app, '/api/auth/login', { method: 'POST', json: { username: 'fixture', password: 'fake' } });
+  const login = await loginApp(app, 'fixture', 'fake');
   const cookie = login.headers['set-cookie'][0].split(';')[0];
   f.write('data/transfers.json', '{"fixture-sensitive');
-  const transfer = await requestApp(app, '/api/transfer', { method: 'POST', headers: { cookie }, json: { url: 'https://example.invalid/fixture' } });
+  const transfer = await requestApp(app, '/api/transfer', { method: 'POST', headers: { cookie, 'x-csrf-token': login.json.csrfToken }, json: { url: 'https://example.invalid/fixture' } });
   assert.equal(transfer.status, 503);
   assert.equal(transfer.json.code, 'STORE_UNAVAILABLE');
   assert.doesNotMatch(transfer.body, /fixture-sensitive/);
   assert.equal(f.exists('tmp'), false);
   f.write('data/settings.json', '{"bad');
-  const auth = await requestApp(app, '/api/auth/login', { method: 'POST', json: { username: 'fixture', password: 'fake' } });
+  const auth = await loginApp(app, 'fixture', 'fake');
   assert.equal(auth.status, 503);
   assert.equal(auth.json.code, 'STORE_UNAVAILABLE');
 });

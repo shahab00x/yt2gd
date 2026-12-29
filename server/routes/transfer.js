@@ -1,3 +1,4 @@
+import { redactTransportText } from '../services/transport-text.js';
 import { randomUUID } from 'node:crypto';
 import { StoreUnavailableError } from '../services/json-repository.js';
 import { trackWork } from '../services/deployment/drain.js';
@@ -303,7 +304,8 @@ router.post('/', trackWork(async (req, res) => {
       sendSSE('error', { message: err.message, code: err.code });
       throw err;
     }
-    console.error('Transfer failed/cancelled:', err.message);
+    const message = redactTransportText(err.message);
+    console.error('Transfer failed/cancelled:', message);
     
     if (err.message === 'GOOGLE_DRIVE_QUOTA_EXCEEDED') {
       updateTransferStatus(transferId, 'paused_quota', { error: 'Google Drive Quota Exceeded' });
@@ -322,10 +324,10 @@ router.post('/', trackWork(async (req, res) => {
       try { await rm(downloadDir, { recursive: true, force: true }); } catch (_) {}
     }
 
-    sendSSE('error', { message: err.message });
+    sendSSE('error', { message });
 
     if (!res.headersSent) {
-      return res.status(500).json({ error: err.message });
+      return res.status(500).json({ error: message });
     }
     return res.end();
   } finally {

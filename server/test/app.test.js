@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createFixture, requestApp } from './helpers.js';
+import { createFixture, loginApp, requestApp } from './helpers.js';
 
 test('the app factory runs authenticated HTTP against disposable state without starting workers or cleaning files', async t => {
   const fixture = createFixture(t);
@@ -12,9 +12,7 @@ test('the app factory runs authenticated HTTP against disposable state without s
 
   const denied = await requestApp(app, '/api/auth/me');
   assert.equal(denied.status, 401);
-  const login = await requestApp(app, '/api/auth/login', {
-    method: 'POST', json: { username: 'fixture', password: 'fake-password' },
-  });
+  const login = await loginApp(app, 'fixture', 'fake-password');
   assert.equal(login.status, 200);
   const cookie = login.headers['set-cookie'][0].split(';')[0];
   const settings = await requestApp(app, '/api/auth/settings', { headers: { cookie } });

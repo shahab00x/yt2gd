@@ -1,6 +1,4 @@
 import express from 'express';
-import session from 'express-session';
-import cors from 'cors';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 import authRoutes from './routes/auth.js';
@@ -9,30 +7,25 @@ import systemRoutes from './routes/system.js';
 import bastyonRoutes from './routes/bastyon.js';
 import bastyonWatchersRoutes from './routes/bastyon-watchers.js';
 import gdriveWatchersRoutes from './routes/gdrive-watchers.js';
+import { installRequestSecurity } from './services/request-security.js';
 import { CODE_ROOT } from './services/runtime-paths.js';
 import { StoreUnavailableError } from './services/json-repository.js';
 import { busyResponse, work } from './services/deployment/drain.js';
 
-export function createApp({ deployment, updateBinary, serveClient = true, log = console } = {}) {
+export function createApp({ deployment, updateBinary, serveClient = true, log = console, env = process.env } = {}) {
   const app = express();
   app.locals.deployment = deployment;
   app.locals.updateBinary = updateBinary;
 
   // Global request logger for debugging
   app.use((req, res, next) => {
-    log.info(`[SERVER] Incoming request: ${req.method} ${req.originalUrl}`);
+    log.info(`[SERVER] Incoming request: ${req.method} ${req.path}`);
     next();
   });
 
-  app.use(cors({ origin: true, credentials: true }));
+  installRequestSecurity(app, env);
   app.use(express.json({ limit: '20mb' }));
   app.use(express.urlencoded({ extended: true, limit: '20mb' }));
-  app.use(session({
-    secret: 'yt2gd-super-secret-key-change-in-prod',
-    resave: false,
-    saveUninitialized: false,
-    cookie: { secure: false, httpOnly: true, maxAge: 1000 * 60 * 60 * 24 }
-  }));
 
   // Hold writes during a release switch. Logins and deployment status remain available.
   app.use('/api', (req, res, next) => {
@@ -68,12 +61,9 @@ export function createApp({ deployment, updateBinary, serveClient = true, log = 
     if (err instanceof StoreUnavailableError) {
       return res.status(503).json({ error: err.message, code: err.code, details: err.details });
     }
-    log.error('[SERVER ERROR]', {
-      message: err.message,
-      stack: err.stack,
-      status: err.status
-    });
-    res.status(err.status || 500).json({ error: err.message || 'Internal Server Error' });
+    const status = Number.isInteger(err.status) && err.status >= 400 && err.status <= 599 ? err.status : 500;
+    log.error(`[SERVER ERROR] ${req.method} ${req.path} ${status}`);
+    res.status(status).json({ error: status < 500 ? 'The request could not be processed.' : 'Internal server error.' });
   });
 
   return app;

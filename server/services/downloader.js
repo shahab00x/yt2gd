@@ -1,6 +1,8 @@
+import { redactTransportText } from './transport-text.js';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, createWriteStream, createReadStream, openSync, writeSync, closeSync, readFileSync, writeFileSync, unlinkSync, rmSync, statSync } from 'fs';
 import { dirname, join, basename, normalize } from 'path';
-import { create } from 'youtube-dl-exec';
+import { args as ytdlpArguments } from 'youtube-dl-exec';
+import { spawn } from 'node:child_process';
 import axios from 'axios';
 import WebTorrent from 'webtorrent';
 import archiver from 'archiver';
@@ -111,7 +113,7 @@ class ParallelDownloader {
       });
       this.updateOutputPath(headResponse.headers);
     } catch (e) {
-      console.warn(`⚠️ HEAD request failed, falling back to stream download:`, e.message);
+      console.warn('HEAD request failed. Falling back to stream download.');
       return this.streamDownload();
     }
 
@@ -399,7 +401,6 @@ function buildYtdlpOptions({ output, format, quality, audioLanguage, isLive, isP
     jsRuntimes: 'node',
     remoteComponents: 'ejs:github',
     socketTimeout: 120,
-    noCheckCertificates: true,
     geoBypass: true,
     // Skip unavailable videos instead of crashing
     skipUnavailableFragments: true,
@@ -414,10 +415,10 @@ function buildYtdlpOptions({ output, format, quality, audioLanguage, isLive, isP
   };
 }
 
-export function createYtdlpExec() {
+function ytdlpExecutable() {
   const binName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
   const localBin = join(BIN_DIR, binName);
-  return existsSync(localBin) ? create(localBin) : create('yt-dlp');
+  return existsSync(localBin) ? localBin : 'yt-dlp';
 }
 
 /** True when yt-dlp reports the URL as unsupported (error string from the extractor). */
@@ -427,56 +428,62 @@ function isUnsupportedUrl(err) {
 }
 
 /** Extract a concise user-facing message from a youtube-dl-exec error (its stderr). */
-function cleanYtdlpError(err) {
+export function cleanYtdlpError(err, fallback = 'Download failed.') {
   const stderr = String(err?.stderr || '');
   if (stderr) {
     const errorLines = stderr.split('\n').filter((l) => l.includes('ERROR:'));
-    if (errorLines.length) return errorLines.join(' | ').slice(0, 500);
-    return stderr.trim().slice(0, 500);
+    const safe = errorLines.length ? errorLines.join(' | ') : stderr.trim();
+    return redactTransportText(safe).slice(0, 500);
   }
-  return String(err?.message || 'Download failed.');
+  return err?.command ? fallback : redactTransportText(err?.message || fallback).slice(0, 500);
 }
 
 /**
  * Run a yt-dlp subprocess with abort + progress wiring and return its stdout text.
  */
-export function runYtdlpExec(clean, options, { url, abortSignal, onProgress }) {
-  const youtubedl = createYtdlpExec();
-  console.log(`🚀 yt-dlp starting: ${clean}`);
-  const subprocess = youtubedl.exec(clean, options);
+export async function runYtdlpExec(clean, options, { abortSignal, onProgress }) {
+  const args = ytdlpArguments({ ...options, ignoreConfig: true });
+  const subprocess = spawn(ytdlpExecutable(), [...args, '--', clean], {
+    shell: false, stdio: ['ignore', 'pipe', 'pipe'],
+  });
   let stdoutText = '';
+  let stderrText = '';
+  let progressLine = '';
+  subprocess.stdout.setEncoding('utf8');
+  subprocess.stderr.setEncoding('utf8');
 
-  const onAbort = () => {
-    console.log(`🛑 Cancellation triggered for ${url}`);
-    if (subprocess && typeof subprocess.kill === 'function') {
-      subprocess.kill('SIGKILL');
-    }
-  };
+  const finished = new Promise((resolve, reject) => {
+    subprocess.once('error', reject);
+    subprocess.once('close', code => {
+      if (code === 0) resolve();
+      else reject(Object.assign(new Error('yt-dlp failed.'), { stderr: stderrText }));
+    });
+  });
+
+  const onAbort = () => subprocess.kill('SIGKILL');
 
   if (abortSignal) {
     if (abortSignal.aborted) onAbort();
-    else abortSignal.addEventListener('abort', onAbort);
+    else abortSignal.addEventListener('abort', onAbort, { once: true });
   }
 
-  subprocess.stdout?.on('data', (chunk) => {
-    const text = chunk.toString();
+  subprocess.stderr.on('data', text => { stderrText = (stderrText + text).slice(-64_000); });
+  subprocess.stdout.on('data', text => {
     stdoutText += text;
-    const line = text.trim();
-    if (line && onProgress) onProgress(line);
-  });
-
-  subprocess.stderr?.on('data', (chunk) => {
-    console.error(`[yt-dlp] ${chunk.toString().trim()}`);
-  });
-
-  return (async () => {
-    try {
-      await subprocess;
-    } finally {
-      if (abortSignal) abortSignal.removeEventListener('abort', onAbort);
+    if (!onProgress) return;
+    const lines = (progressLine + text).split(/\r?\n/);
+    progressLine = lines.pop();
+    for (const line of lines) {
+      if (line.startsWith('[')) onProgress(redactTransportText(line));
     }
-    return stdoutText;
-  })();
+  });
+
+  try {
+    await finished;
+  } finally {
+    if (abortSignal) abortSignal.removeEventListener('abort', onAbort);
+  }
+  return stdoutText;
 }
 
 /** Parse all JSON objects embedded in yt-dlp stdout lines (--print-json emits one per entry). */
@@ -573,9 +580,9 @@ export async function downloadTorrent(magnetUrl, onProgress = null, abortSignal 
     client.on('error', (err) => {
       const msg = err?.message || '';
       if (msg.includes('UTP_') || msg.includes('ECONNRESET') || msg.includes('ETIMEDOUT')) {
-        console.warn(`⚠️  WebTorrent peer error (ignored): ${msg}`);
+        console.warn(`WebTorrent peer warning: ${redactTransportText(msg)}`);
       } else {
-        console.error(`❌ WebTorrent error: ${msg}`);
+        console.error(`WebTorrent error: ${redactTransportText(msg)}`);
         safeDestroy();
         reject(err);
       }
@@ -794,7 +801,7 @@ export async function downloadTorrent(magnetUrl, onProgress = null, abortSignal 
     });
 
     client.on('error', (err) => {
-      console.error('❌ WebTorrent error:', err.message);
+      console.error('WebTorrent error:', redactTransportText(err.message));
       safeDestroy();
       reject(err);
     });
@@ -903,12 +910,12 @@ export async function downloadFile(url, format = 'video', quality = 'best', cook
   };
 
   try {
-    await runYtdlpExec(clean, options, { url, abortSignal, onProgress });
+    await runYtdlpExec(clean, options, { abortSignal, onProgress });
     return await finalizeFiles();
   } catch (err) {
     if (abortSignal?.aborted) throw new Error('Download was cancelled by user.');
     if (isUnsupportedUrl(err)) {
-      console.warn(`⚠️ yt-dlp does not support "${clean}", falling back to direct download.`);
+      console.warn('yt-dlp does not support this source. Falling back to direct download.');
       const downloader = new ParallelDownloader(clean, localPath, {
         onProgress: (p) => onProgress && onProgress(p.label),
         abortSignal
@@ -963,7 +970,7 @@ export async function downloadWithMetadata(url, { format = 'video', quality = 'b
 
   let stdoutText;
   try {
-    stdoutText = await runYtdlpExec(clean, options, { url: clean, abortSignal, onProgress });
+    stdoutText = await runYtdlpExec(clean, options, { abortSignal, onProgress });
   } catch (err) {
     if (abortSignal?.aborted) throw new Error('Download was cancelled by user.');
     throw new Error(cleanYtdlpError(err));
