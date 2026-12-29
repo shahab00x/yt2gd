@@ -1,3 +1,4 @@
+import { trackWork } from '../services/deployment/drain.js';
 /**
  * Bastyon Uploader routes — accounts (encrypted WIF vault), drafts,
  * download-with-metadata, publish (PeerTube + blockchain), and storage.
@@ -161,7 +162,7 @@ router.post('/cancel', (req, res) => {
  * Downloads a single video with yt-dlp (any supported site), extracts metadata,
  * creates a persisted draft, and resolves with the draft.
  */
-router.post('/download', async (req, res) => {
+router.post('/download', trackWork(async (req, res) => {
   const { url, accountId = null, format = 'video', quality = 'best', audioLanguage = 'original' } = req.body || {};
   if (!url || typeof url !== 'string') {
     return res.status(400).json({ error: 'A valid URL is required.' });
@@ -227,7 +228,7 @@ router.post('/download', async (req, res) => {
     sendBastyonSSE(req, 'error', { draftId: draft.id, message: err.message });
     return res.status(500).json({ error: err.message });
   }
-});
+}));
 
 /**
  * GET /api/bastyon/drafts
@@ -291,7 +292,7 @@ router.delete('/drafts/:id', (req, res) => {
  * POST /api/bastyon/drafts/:id/publish — thin wrapper over publishDraftById
  * (shared with the Bastyon Auto-Upload scheduler). Progress via SSE.
  */
-router.post('/drafts/:id/publish', async (req, res) => {
+router.post('/drafts/:id/publish', trackWork(async (req, res) => {
   const draft = drafts.getDraft(req.params.id);
   if (!draft) return res.status(404).json({ error: 'Draft not found.' });
   if (draft.status === 'publishing') return res.status(400).json({ error: 'This draft is already publishing.' });
@@ -314,7 +315,7 @@ router.post('/drafts/:id/publish', async (req, res) => {
     }
     return res.status(err.statusCode || 500).json({ error: err.message });
   }
-});
+}));
 
 // ---------------------------------------------------------------------------
 // Storage & staging cleanup

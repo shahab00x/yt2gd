@@ -1,15 +1,17 @@
+import { trackWork } from '../services/deployment/drain.js';
 import { Router } from 'express';
 import { existsSync, statSync, readdirSync } from 'fs';
-import { join, dirname } from 'path';
-import { fileURLToPath } from 'url';
-import { execSync, exec } from 'child_process';
+import { join } from 'path';
+import { execFile } from 'child_process';
 import { requireAuth } from './auth.js';
 import { TMP_DIR, clearTmp } from '../services/downloader.js';
 import { getDiskUsage, getDirSize } from '../services/system_utils.js';
 import { uploadFolderToGDrive } from '../services/gdrive.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
+import { BIN_DIR } from '../services/runtime-paths.js';
+import { loadSettings } from '../services/settings.js';
+import { canDeploy } from '../services/deployment/deployment.js';
+import { DeploymentError } from '../services/deployment/runner.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -63,9 +65,9 @@ router.post('/clear-tmp', (req, res) => {
  * Manually uploads files/folders from tmp to Google Drive.
  * Body: { targetName: string } - name of folder or file in tmp dir
  */
-router.post('/upload-files', async (req, res) => {
+router.post('/upload-files', trackWork(async (req, res) => {
   const { targetName } = req.body;
-  
+
   if (!targetName || typeof targetName !== 'string') {
     return res.status(400).json({ error: 'Target name is required.' });
   }
@@ -108,25 +110,24 @@ router.post('/upload-files', async (req, res) => {
     });
   } catch (err) {
     console.error(`Failed to upload ${targetName}:`, err.message);
-    res.status(500).json({ 
-      success: false, 
-      error: `Upload failed: ${err.message}` 
+    res.status(500).json({
+      success: false,
+      error: `Upload failed: ${err.message}`
     });
   }
-});
+}));
 
 /**
  * GET /api/system/ytdlp-version
  * Returns the installed yt-dlp version string.
  */
 router.get('/ytdlp-version', (req, res) => {
-  const binDir = join(__dirname, '../../bin');
   const binName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
-  const localBin = join(binDir, binName);
-  
-  const cmd = existsSync(localBin) ? `"${localBin}" --version` : 'yt-dlp --version';
-  
-  exec(cmd, (error, stdout, stderr) => {
+  const localBin = join(BIN_DIR, binName);
+
+  const executable = existsSync(localBin) ? localBin : 'yt-dlp';
+
+  execFile(executable, ['--version'], (error, stdout, stderr) => {
     if (error) {
       console.warn(`Failed to get yt-dlp version: ${stderr || error.message}`);
       return res.json({ success: false, version: 'Not Installed / Error' });
@@ -139,114 +140,68 @@ router.get('/ytdlp-version', (req, res) => {
  * POST /api/system/update-ytdlp
  * Triggers the download-yt-dlp.js script with --force to update yt-dlp.
  */
-router.post('/update-ytdlp', (req, res) => {
-  const scriptPath = join(__dirname, '../../scripts/download-yt-dlp.js');
-  
-  exec(`node "${scriptPath}" --force`, (error, stdout, stderr) => {
-    if (error) {
-      console.error(`yt-dlp update error: ${stderr || error.message}`);
-      return res.status(500).json({ success: false, error: stderr || error.message });
-    }
-    res.json({ success: true, message: 'yt-dlp updated successfully.', output: stdout });
-  });
+router.post('/update-ytdlp', async (req, res) => {
+  try {
+    await req.app.locals.updateBinary();
+    res.json({ success: true, message: 'yt-dlp updated successfully.' });
+  } catch (err) {
+    sendDeploymentError(res, err);
+  }
 });
 
-/**
- * Helper to run a sequence of commands sequentially.
- */
-function runCommandChain(commands) {
-  return new Promise((resolve, reject) => {
-    const runNext = (index) => {
-      if (index >= commands.length) return resolve();
-      const cmd = commands[index];
-      console.log(`[SYSTEM] Executing: ${cmd}`);
-      exec(cmd, { cwd: join(__dirname, '../..') }, (error, stdout, stderr) => {
-        if (error) {
-          console.error(`[SYSTEM] Command failed: ${cmd}\nError: ${stderr || error.message}`);
-          return reject(new Error(stderr || error.message));
-        }
-        runNext(index + 1);
-      });
-    };
-    runNext(0);
-  });
+function operator(req) {
+  return canDeploy(req.session.user.username, loadSettings().users || []);
 }
 
-/**
- * GET /api/system/commits
- * Returns the last 5 commits, noting which one is currently active.
- */
-router.get('/commits', (req, res) => {
-  exec('git log -5 --pretty=format:"%H|%h|%s|%cr|%d"', { cwd: join(__dirname, '../..') }, (error, stdout, stderr) => {
-    if (error) {
-      console.error(`Failed to get git log: ${stderr || error.message}`);
-      return res.status(500).json({ success: false, error: stderr || error.message });
+function sendDeploymentError(res, err) {
+  if (err instanceof DeploymentError) {
+    return res.status(err.status).json({ success: false, error: err.message, code: err.code });
+  }
+  return res.status(503).json({ success: false, error: 'Deployment status is unavailable.', code: 'DEPLOYMENT_UNAVAILABLE' });
+}
+
+function sameOrigin(req) {
+  if (req.get('X-YT2GD-Deploy') !== '1') return false;
+  const site = req.get('Sec-Fetch-Site');
+  if (site) return site === 'same-origin';
+  const origin = req.get('Origin');
+  if (!origin) return true;
+  try {
+    const url = new URL(origin);
+    return ['http:', 'https:'].includes(url.protocol) && url.host === req.get('Host');
+  } catch {
+    return false;
+  }
+}
+
+router.get('/commits', async (req, res) => {
+  try {
+    res.json(await req.app.locals.deployment.list(operator(req)));
+  } catch (err) {
+    sendDeploymentError(res, err);
+  }
+});
+
+router.get('/app-operation', (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store').json(req.app.locals.deployment.status());
+  } catch (err) {
+    sendDeploymentError(res, err);
+  }
+});
+
+for (const action of ['update', 'rollback']) {
+  router.post(`/${action}-app`, async (req, res) => {
+    if (!operator(req) || !sameOrigin(req)) {
+      return res.status(403).json({ success: false, error: 'Deployment permission and a same-origin request are required.', code: 'DEPLOYMENT_FORBIDDEN' });
     }
-    const lines = stdout.trim().split('\n').filter(Boolean);
-    const commits = lines.map(line => {
-      const [hash, shortHash, subject, date, refs] = line.split('|');
-      const isActive = !!(refs && refs.includes('HEAD'));
-      return { hash, shortHash, subject, date, isActive };
-    });
-    res.json({ success: true, commits });
+    try {
+      const result = await req.app.locals.deployment.start(action, req.body, req.session.user.username);
+      res.status(result.state === 'succeeded' ? 200 : 202).json(result);
+    } catch (err) {
+      sendDeploymentError(res, err);
+    }
   });
-});
-
-/**
- * POST /api/system/update-app
- * Pulls the latest commits, installs dependencies, rebuilds client, and restarts via PM2.
- */
-router.post('/update-app', async (req, res) => {
-  console.log('[SYSTEM] Triggering application self-update...');
-  const commands = [
-    'git reset --hard',
-    'git pull',
-    'npm install',
-    'npm run build:client'
-  ];
-
-  try {
-    await runCommandChain(commands);
-    console.log('[SYSTEM] Self-update successful! Restarting server in 1.5s...');
-    res.json({ success: true, message: 'Application updated successfully. Server is restarting...' });
-    
-    setTimeout(() => {
-      process.exit(0);
-    }, 1500);
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-/**
- * POST /api/system/rollback-app
- * Checks out a specific commit hash, installs dependencies, rebuilds client, and restarts.
- */
-router.post('/rollback-app', async (req, res) => {
-  const { hash } = req.body;
-  if (!hash) {
-    return res.status(400).json({ success: false, error: 'Commit hash is required.' });
-  }
-
-  console.log(`[SYSTEM] Triggering rollback/checkout to commit ${hash}...`);
-  const commands = [
-    'git reset --hard',
-    `git checkout ${hash}`,
-    'npm install',
-    'npm run build:client'
-  ];
-
-  try {
-    await runCommandChain(commands);
-    console.log(`[SYSTEM] Rollback to ${hash} successful! Restarting server in 1.5s...`);
-    res.json({ success: true, message: `Checked out commit ${hash.substring(0, 7)} successfully. Server is restarting...` });
-    
-    setTimeout(() => {
-      process.exit(0);
-    }, 1500);
-  } catch (err) {
-    res.status(500).json({ success: false, error: err.message });
-  }
-});
+}
 
 export default router;

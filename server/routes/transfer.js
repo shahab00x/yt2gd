@@ -1,3 +1,4 @@
+import { trackWork } from '../services/deployment/drain.js';
 import { Router } from 'express';
 import { existsSync } from 'fs';
 import { unlink, rm } from 'fs/promises';
@@ -92,7 +93,7 @@ router.get('/list', (req, res) => {
 /**
  * POST /api/transfer
  */
-router.post('/', async (req, res) => {
+router.post('/', trackWork(async (req, res) => {
   const { url, format = 'video', quality = 'best', isLive = false, torrentMode, startBatchIndex = 0, uploadToDrive = true, audioLanguage = 'original' } = req.body;
 
   if (!url || typeof url !== 'string') {
@@ -331,13 +332,13 @@ router.post('/', async (req, res) => {
     }
     return res.end();
   }
-});
+}));
 
 /**
  * GET /api/transfer/file/:filename
  * Securely serves files from TMP_DIR for direct local download, then unlinks them immediately.
  */
-router.get('/file/:filename', (req, res) => {
+router.get('/file/:filename', trackWork(async (req, res) => {
   const { filename } = req.params;
 
   // Security check: strictly disallow any path traversals
@@ -351,21 +352,24 @@ router.get('/file/:filename', (req, res) => {
     return res.status(404).json({ error: 'File not found or already downloaded.' });
   }
 
-  res.download(filePath, filename, async (err) => {
-    if (err) {
-      console.error('Error during browser file download:', err.message);
-    }
-    
-    // Auto-clean up downloaded file immediately to save local space
-    try {
-      if (existsSync(filePath)) {
-        await unlink(filePath);
-        console.log(`🧹 Cleaned up browser-downloaded file: ${filename}`);
+  await new Promise(resolve => {
+    res.download(filePath, filename, async (err) => {
+      if (err) {
+        console.error('Error during browser file download:', err.message);
       }
-    } catch (e) {
-      console.warn(`⚠️ Failed to remove temporary file ${filename}:`, e.message);
-    }
+
+      // Auto-clean up downloaded file immediately to save local space
+      try {
+        if (existsSync(filePath)) {
+          await unlink(filePath);
+          console.log(`🧹 Cleaned up browser-downloaded file: ${filename}`);
+        }
+      } catch (e) {
+        console.warn(`⚠️ Failed to remove temporary file ${filename}:`, e.message);
+      }
+      resolve();
+    });
   });
-});
+}));
 
 export default router;

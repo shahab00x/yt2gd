@@ -1,3 +1,4 @@
+import { DATA_DIR } from '../runtime-paths.js';
 /**
  * Bastyon account store — name + encrypted WIF in data/bastyon-accounts.json.
  *
@@ -9,13 +10,10 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { Account, InvalidKeyError, hexToWif } from './crypto.js';
 import * as vault from './vault.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const DATA_DIR = join(__dirname, '../../../data');
 const ACCOUNTS_PATH = join(DATA_DIR, 'bastyon-accounts.json');
 
 export class AccountStoreError extends Error {}

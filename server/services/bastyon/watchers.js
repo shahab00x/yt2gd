@@ -1,3 +1,4 @@
+import { DATA_DIR } from '../runtime-paths.js';
 /**
  * Bastyon Auto-Upload watcher store — persisted in data/bastyon-watchers.json.
  *
@@ -15,12 +16,9 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { AUDIO_LANGUAGES } from '../downloader.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const DATA_DIR = join(__dirname, '../../../data');
 const WATCHERS_PATH = join(DATA_DIR, 'bastyon-watchers.json');
 
 export const WATCHER_DEFAULTS = {

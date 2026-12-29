@@ -1,10 +1,7 @@
+import { DATA_DIR } from './runtime-paths.js';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
-import { fileURLToPath } from 'url';
-import { dirname, join } from 'path';
+import { join } from 'path';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const DATA_DIR = join(__dirname, '../../data');
 const STORE_PATH = join(DATA_DIR, 'transfers.json');
 
 function ensureDataDir() {

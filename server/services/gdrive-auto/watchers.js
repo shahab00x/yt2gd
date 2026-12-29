@@ -1,3 +1,4 @@
+import { DRIVE_DATA_DIR as DATA_DIR } from '../runtime-paths.js';
 /**
  * Google Drive Auto watcher store — persisted in data/gdrive-watchers.json.
  *
@@ -16,17 +17,13 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { AUDIO_LANGUAGES } from '../downloader.js';
 import { normalizeSourceUrl } from '../bastyon/watchers.js';
 import { sanitizeDriveFolderName } from './helpers.js';
 
 export { normalizeSourceUrl };
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-// GDRIVE_AUTO_DATA_DIR is a test/integration override; production uses ./data.
-const DATA_DIR = process.env.GDRIVE_AUTO_DATA_DIR || join(__dirname, '../../../data');
 const WATCHERS_PATH = join(DATA_DIR, 'gdrive-watchers.json');
 
 export const WATCHER_DEFAULTS = {

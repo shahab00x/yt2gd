@@ -1,3 +1,4 @@
+import { trackWork } from '../services/deployment/drain.js';
 /**
  * Bastyon Auto-Upload watcher routes — CRUD for channel/playlist watchers
  * plus manual "check now" runs. Mounted at /api/bastyon/watchers.
@@ -86,14 +87,14 @@ router.delete('/:id', (req, res) => {
  * POST /api/bastyon/watchers/:id/check — run a check immediately
  * (still respects vault lock, dedup, and the daily limit).
  */
-router.post('/:id/check', async (req, res) => {
+router.post('/:id/check', trackWork(async (req, res) => {
   try {
     const result = await runWatcherCheck(req.params.id, { reason: 'manual' });
     res.json({ success: true, result });
   } catch (err) {
     toError(res, err);
   }
-});
+}));
 
 /**
  * POST /api/bastyon/watchers/:id/reset — clear seen history, upload log and

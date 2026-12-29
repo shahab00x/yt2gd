@@ -1,3 +1,4 @@
+import { work } from '../deployment/drain.js';
 /**
  * Google Drive Auto scheduler — periodically checks channel/playlist watchers
  * for new YouTube videos and uploads them to their dedicated Drive folder.
@@ -80,10 +81,13 @@ export function startGdriveWatcherScheduler({ intervalMs = TICK_MS } = {}) {
 
   const tick = async () => {
     if (tickRunning) return;
+    const leave = work.enter();
+    if (!leave) return;
     tickRunning = true;
     try {
       const due = watchers.listWatchers({ summaries: false }).filter((w) => watchers.isDue(w));
       for (const w of due) {
+        if (work.paused) break;
         try {
           await runWatcherCheck(w.id, { reason: 'schedule' });
         } catch (e) {
@@ -93,6 +97,7 @@ export function startGdriveWatcherScheduler({ intervalMs = TICK_MS } = {}) {
     } catch (e) {
       console.error('[GDrive Auto] Scheduler tick failed:', e.message);
     } finally {
+      leave();
       tickRunning = false;
     }
   };

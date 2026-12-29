@@ -1,3 +1,4 @@
+import { trackWork } from '../services/deployment/drain.js';
 /**
  * Google Drive Auto watcher routes — CRUD for channel/playlist watchers that
  * download new YouTube videos and upload them to yt2gd/auto-uploaded/<name>.
@@ -64,7 +65,7 @@ router.post('/', (req, res) => {
  * Drive folder (when one exists); a failed rename blocks the name change so the
  * watcher and folder never silently diverge.
  */
-router.put('/:id', async (req, res) => {
+router.put('/:id', trackWork(async (req, res) => {
   const existing = watchers.getWatcher(req.params.id);
   if (!existing) return res.status(404).json({ error: 'Watcher not found.' });
   try {
@@ -135,7 +136,7 @@ router.put('/:id', async (req, res) => {
   } catch (err) {
     toError(res, err, 500);
   }
-});
+}));
 
 /**
  * DELETE /api/gdrive/watchers/:id — removes the watcher only. Its Drive folder
@@ -153,14 +154,14 @@ router.delete('/:id', (req, res) => {
 /**
  * POST /api/gdrive/watchers/:id/check — run a check immediately.
  */
-router.post('/:id/check', async (req, res) => {
+router.post('/:id/check', trackWork(async (req, res) => {
   try {
     const result = await runWatcherCheck(req.params.id, { reason: 'manual' });
     res.json({ success: true, result });
   } catch (err) {
     toError(res, err);
   }
-});
+}));
 
 /**
  * POST /api/gdrive/watchers/:id/reset — clear seen history/logs while keeping

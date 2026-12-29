@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 
-export function renderLogin(onSuccess) {
+export function renderLogin(onSuccess, message) {
   const app = document.getElementById('app');
   app.innerHTML = `
     <div class="page-center">
@@ -32,6 +32,8 @@ export function renderLogin(onSuccess) {
       </div>
     </div>
   `;
+
+  if (message) app.querySelector('.login-logo p').textContent = message;
 
   const form = document.getElementById('login-form');
   const btn = document.getElementById('login-btn');

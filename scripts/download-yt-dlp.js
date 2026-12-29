@@ -7,14 +7,10 @@
  */
 
 import { existsSync, mkdirSync, chmodSync, createWriteStream, unlinkSync } from 'fs';
-import { join, dirname } from 'path';
-import { fileURLToPath } from 'url';
+import { join } from 'path';
+import { BIN_DIR } from '../server/services/runtime-paths.js';
 import https from 'https';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-
-const BIN_DIR = join(__dirname, '../bin');
 const IS_WIN = process.platform === 'win32';
 const BIN_NAME = IS_WIN ? 'yt-dlp.exe' : 'yt-dlp';
 const BIN_PATH = join(BIN_DIR, BIN_NAME);

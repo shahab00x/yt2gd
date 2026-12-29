@@ -1,4 +1,5 @@
 import { api } from '../api.js';
+import { operationKey, watchDeployment } from './deployment-status.js';
 
 export function renderSettings(username, onNavigate) {
   const app = document.getElementById('app');
@@ -132,7 +133,7 @@ export function renderSettings(username, onNavigate) {
         <div class="card fade-up" style="animation-delay:0.3s;">
           <div class="card-title">⚙️ System Management</div>
           <p style="color:var(--text-secondary); font-size:0.9rem; margin-bottom:16px;">
-            Manage the application codebase. You can pull the latest updates from GitHub or roll back the codebase to a previous commit.
+            Update from the configured release branch or roll back to an eligible commit.
           </p>
 
           <div style="font-weight:600; color:var(--text-primary); font-size:0.95rem; margin-bottom:12px;">Recent Commit History:</div>
@@ -141,10 +142,12 @@ export function renderSettings(username, onNavigate) {
           </div>
 
           <div style="display:flex; justify-content:flex-start;">
-            <button id="app-update-btn" class="btn btn-primary">
-              ⚡ Pull Latest Update
+            <button id="app-update-btn" class="btn btn-primary" disabled>
+              Update Application
             </button>
           </div>
+          <p id="app-operation-status" role="status"></p>
+          <button id="app-status-retry" class="btn btn-ghost" type="button" hidden>Check Deployment Status</button>
         </div>
 
         <!-- How to get credentials -->
@@ -340,128 +343,189 @@ export function renderSettings(username, onNavigate) {
     }
   });
 
-  // --- System Management section ---
-  const commitsListContainer = document.getElementById('commits-list-container');
-  const appUpdateBtn = document.getElementById('app-update-btn');
+  const history = document.getElementById('commits-list-container');
+  const update = document.getElementById('app-update-btn');
+  const notice = document.getElementById('app-operation-status');
+  const retry = document.getElementById('app-status-retry');
+  const statuses = {
+    preparing: 'Preparing the release',
+    building: 'Building the release',
+    draining: 'Waiting for active work to finish',
+    restarting: 'Restarting the application',
+    checking: 'Checking release health',
+  };
+  let permissions = false;
+  let busy = true;
+  let watching = false;
+  let lastOperationId = null;
+  let overlay;
 
-  function showSystemRestartOverlay(message) {
-    let overlay = document.getElementById('restart-overlay');
+  function setBusy(value) {
+    busy = value;
+    update.disabled = busy || !permissions;
+    for (const button of history.querySelectorAll('button')) button.disabled = busy;
+  }
+
+  function showProgress(message) {
     if (!overlay) {
       overlay = document.createElement('div');
       overlay.id = 'restart-overlay';
-      overlay.style.cssText = `
-        position: fixed;
-        inset: 0;
-        background: rgba(13, 13, 18, 0.85);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        z-index: 99999;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        gap: 16px;
-        color: var(--text-primary);
-        font-family: var(--font);
-        animation: fadeIn 0.3s ease;
-      `;
-      overlay.innerHTML = `
-        <div style="background: var(--bg-surface); padding: 32px 48px; border-radius: var(--radius-lg); border: 1px solid var(--border); box-shadow: var(--shadow-lg); text-align: center; max-width: 400px; display: flex; flex-direction: column; align-items: center; gap: 16px;">
-          <span class="spinner" style="width: 40px; height: 40px; border-width: 3px;"></span>
-          <h3 id="restart-title" style="margin: 0; font-size: 1.2rem; font-weight: 700; background: var(--accent-gradient); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text;">System Updating...</h3>
-          <p id="restart-desc" style="margin: 0; font-size: 0.9rem; color: var(--text-secondary); line-height: 1.5;">Rebuilding assets, compiling packages, and restarting yt2gd. Please keep this tab open.</p>
-        </div>
-      `;
-      document.body.appendChild(overlay);
+      overlay.setAttribute('role', 'status');
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:99999;display:grid;place-items:center;background:rgba(13,13,18,.85);backdrop-filter:blur(8px)';
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.style.cssText = 'padding:32px 48px;text-align:center';
+      card.innerHTML = '<span class="spinner"></span><h3></h3>';
+      overlay.append(card);
+      history.closest('.main-content').append(overlay);
     }
-    document.getElementById('restart-title').textContent = message;
+    overlay.querySelector('h3').textContent = message;
   }
 
-  function hideSystemRestartOverlay() {
-    const overlay = document.getElementById('restart-overlay');
-    if (overlay) overlay.remove();
-  }
-
-  function pollServerRestart() {
-    console.log('[SYSTEM] Starting server restart polling...');
-    const interval = setInterval(async () => {
-      try {
-        const res = await fetch('/api/auth/me', { credentials: 'include' });
-        if (res.ok) {
-          clearInterval(interval);
-          console.log('[SYSTEM] Server is back online! Reloading page...');
-          window.location.reload();
-        }
-      } catch (e) {
-        // Expected network failures while server is rebuilding/restarting
-      }
-    }, 2000);
+  function hideProgress() {
+    overlay?.remove();
+    overlay = undefined;
   }
 
   async function loadCommits() {
     try {
       const data = await api.getCommits();
-      if (data.success && data.commits) {
-        commitsListContainer.innerHTML = data.commits.map(commit => `
-          <div class="commit-item" style="display:flex; align-items:center; justify-content:space-between; padding:12px 16px; background:var(--bg-elevated); border:1px solid var(--border); border-radius:var(--radius-sm); transition:all var(--transition);">
-            <div style="display:flex; flex-direction:column; gap:4px; min-width:0; flex:1;">
-              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                <code style="background:var(--bg-surface); padding:2px 6px; border-radius:4px; font-size:0.75rem; color:var(--accent-light); font-weight:600;">${commit.shortHash}</code>
-                ${commit.isActive ? '<span class="badge badge-success" style="font-size:0.65rem; padding:1px 6px;">Active</span>' : ''}
-                <span style="font-size:0.75rem; color:var(--text-muted);">${commit.date}</span>
-              </div>
-              <div style="font-size:0.85rem; font-weight:500; color:var(--text-primary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${commit.subject}">${commit.subject}</div>
-            </div>
-            ${!commit.isActive ? `
-              <button class="btn btn-ghost rollback-btn" data-hash="${commit.hash}" style="padding:6px 12px; font-size:0.75rem; height:auto; margin-left:12px;">Rollback</button>
-            ` : ''}
-          </div>
-        `).join('');
-
-        // Wire up rollback buttons
-        document.querySelectorAll('.rollback-btn').forEach(btn => {
-          btn.addEventListener('click', async (e) => {
-            const hash = e.target.getAttribute('data-hash');
-            if (confirm(`Are you sure you want to roll back the codebase to commit ${hash.substring(0, 7)}?`)) {
-              showSystemRestartOverlay('Rolling back system codebase...');
-              try {
-                const res = await api.rollbackApp(hash);
-                if (res.success) {
-                  pollServerRestart();
-                } else {
-                  throw new Error(res.error || 'Failed to roll back.');
-                }
-              } catch (err) {
-                hideSystemRestartOverlay();
-                alert('❌ Rollback failed: ' + err.message);
-              }
-            }
-          });
-        });
-      } else {
-        commitsListContainer.innerHTML = '<div style="color:var(--error); text-align:center; padding:12px;">❌ Could not load commit history.</div>';
+      permissions = data.canDeploy;
+      const rows = [...data.commits];
+      if (data.activeHash && !rows.some(row => row.isActive)) {
+        rows.push({ shortHash: data.activeHash.slice(0, 12), isActive: true, subject: 'Running release outside the recent history' });
+      }
+      if (data.fallbackHash && data.fallbackHash !== data.activeHash) {
+        rows.push({ shortHash: data.fallbackHash.slice(0, 12), subject: 'Previous working release' });
+      }
+      history.replaceChildren();
+      if (data.reason) {
+        const reason = document.createElement('p');
+        reason.textContent = data.reason;
+        history.append(reason);
+      }
+      for (const row of rows) {
+        const item = document.createElement('div');
+        item.className = 'commit-item';
+        item.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--radius-sm)';
+        const details = document.createElement('div');
+        const revision = document.createElement('code');
+        revision.textContent = row.shortHash;
+        details.append(revision);
+        if (row.date) details.append(document.createTextNode(` · ${row.date}`));
+        if (row.isActive) {
+          const badge = document.createElement('strong');
+          badge.className = 'badge badge-success';
+          badge.textContent = 'Active';
+          details.append(' ', badge);
+        }
+        const subject = document.createElement('div');
+        subject.textContent = row.subject;
+        details.append(subject);
+        if (row.reason && !row.isActive) {
+          const reason = document.createElement('small');
+          reason.textContent = row.reason;
+          details.append(reason);
+        }
+        item.append(details);
+        if (row.canRollback) {
+          const button = document.createElement('button');
+          button.className = 'btn btn-ghost rollback-btn';
+          button.textContent = 'Rollback';
+          button.addEventListener('click', () => submit(
+            `Roll back to commit ${row.shortHash}?`, () => api.rollbackApp(row.hash),
+          ));
+          item.append(button);
+        }
+        history.append(item);
       }
     } catch (err) {
-      commitsListContainer.innerHTML = `<div style="color:var(--error); text-align:center; padding:12px;">❌ Error loading commit history: ${err.message}</div>`;
+      permissions = false;
+      history.textContent = err.message;
+    }
+    setBusy(busy);
+  }
+
+  function requireLogin() {
+    hideProgress();
+    sessionStorage.setItem(operationKey, sessionStorage.getItem(operationKey) || 'pending');
+    onNavigate('deployment-login');
+  }
+
+  async function poll() {
+    if (watching) return;
+    watching = true;
+    const waitingFor = sessionStorage.getItem(operationKey);
+    const previous = waitingFor?.startsWith('pending:') ? waitingFor.slice(8) : null;
+    retry.hidden = true;
+    setBusy(true);
+    try {
+      await watchDeployment({
+        getStatus: api.getAppOperation,
+        stopped: () => !history.isConnected,
+        accept: operation => previous === null || Boolean(operation && operation.id !== previous),
+        onPending(operation) {
+          sessionStorage.setItem(operationKey, operation.id);
+          showProgress(operation.message || statuses[operation.state] || 'Deployment in progress');
+        },
+        onLogin: requireLogin,
+        onTimeout() {
+          hideProgress();
+          notice.textContent = 'The deployment status could not be confirmed. Check its status to continue.';
+          retry.hidden = false;
+        },
+        onResult({ operation, activeHash }) {
+          const expected = sessionStorage.getItem(operationKey);
+          lastOperationId = operation?.id || null;
+          sessionStorage.removeItem(operationKey);
+          if (operation?.state === 'succeeded' && (expected === operation.id || previous !== null) &&
+              activeHash === operation.targetHash && !operation.unchanged) {
+            sessionStorage.setItem('yt2gd-return-to-settings', '1');
+            window.location.reload();
+            return;
+          }
+          hideProgress();
+          if (operation?.message) notice.textContent = operation.message;
+          if (operation?.recoveryRequired) retry.hidden = false;
+          setBusy(Boolean(operation?.recoveryRequired));
+          void loadCommits();
+        },
+      });
+    } finally {
+      watching = false;
     }
   }
 
-  loadCommits();
-
-  appUpdateBtn.addEventListener('click', async () => {
-    if (confirm('Are you sure you want to pull the latest changes from GitHub and update the application?')) {
-      showSystemRestartOverlay('Updating Application...');
-      try {
-        const res = await api.updateApp();
-        if (res.success) {
-          pollServerRestart();
-        } else {
-          throw new Error(res.error || 'Failed to update.');
-        }
-      } catch (err) {
-        hideSystemRestartOverlay();
-        alert('❌ Update failed: ' + err.message);
+  async function submit(question, action) {
+    if (busy || !confirm(question)) return;
+    setBusy(true);
+    retry.hidden = true;
+    notice.textContent = '';
+    showProgress('Preparing the release');
+    sessionStorage.setItem(operationKey, `pending:${lastOperationId || ''}`);
+    try {
+      const outcome = await action();
+      if (outcome.operationId) sessionStorage.setItem(operationKey, outcome.operationId);
+    } catch (err) {
+      if (err.status === 401) {
+        requireLogin();
+        return;
       }
+      if (err.status && err.code !== 'DEPLOYMENT_BUSY') {
+        sessionStorage.removeItem(operationKey);
+        hideProgress();
+        notice.textContent = err.message;
+        setBusy(false);
+        void loadCommits();
+        return;
+      }
+      // A lost POST response can still mean the operation was accepted. Only poll status.
     }
-  });
+    await poll();
+  }
+
+  update.addEventListener('click', () => submit('Update to the latest upstream release?', api.updateApp));
+  retry.addEventListener('click', poll);
+  if (sessionStorage.getItem(operationKey)) showProgress('Checking deployment status');
+  void poll();
 }

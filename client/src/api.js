@@ -7,11 +7,12 @@ import axios from 'axios';
 
 const BASE = '/api';
 
-async function request(method, path, body = null) {
+async function request(method, path, body = null, options = {}) {
   const opts = {
     method,
     credentials: 'include',
-    headers: {}
+    ...options,
+    headers: { ...options.headers }
   };
   if (body) {
     opts.headers['Content-Type'] = 'application/json';
@@ -19,7 +20,12 @@ async function request(method, path, body = null) {
   }
   const res = await fetch(`${BASE}${path}`, opts);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = new Error(data.error || `HTTP ${res.status}`);
+    err.status = res.status;
+    err.code = data.code;
+    throw err;
+  }
   return data;
 }
 
@@ -41,8 +47,13 @@ export const api = {
   getYtdlpVersion: () => request('GET', '/system/ytdlp-version'),
   updateYtdlp: () => request('POST', '/system/update-ytdlp'),
   getCommits: () => request('GET', '/system/commits'),
-  updateApp: () => request('POST', '/system/update-app'),
-  rollbackApp: (hash) => request('POST', '/system/rollback-app', { hash }),
+  getAppOperation: (signal) => request('GET', '/system/app-operation', null, { signal, cache: 'no-store' }),
+  updateApp: () => request('POST', '/system/update-app', null, {
+    headers: { 'X-YT2GD-Deploy': '1' }, signal: AbortSignal.timeout(45_000),
+  }),
+  rollbackApp: (hash) => request('POST', '/system/rollback-app', { hash }, {
+    headers: { 'X-YT2GD-Deploy': '1' }, signal: AbortSignal.timeout(45_000),
+  }),
 
   /**
    * Upload a cookies.txt file (multipart/form-data).

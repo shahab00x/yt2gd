@@ -1,5 +1,4 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, createWriteStream, createReadStream, openSync, writeSync, closeSync, readFileSync, writeFileSync, unlinkSync, rmSync, statSync } from 'fs';
-import { fileURLToPath } from 'url';
 import { dirname, join, basename, normalize } from 'path';
 import { create } from 'youtube-dl-exec';
 import axios from 'axios';
@@ -8,10 +7,9 @@ import archiver from 'archiver';
 import { loadSettings } from './settings.js';
 import { getDiskUsage } from './system_utils.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
+import { BIN_DIR, DATA_DIR, TMP_DIR } from './runtime-paths.js';
 
-export const TMP_DIR = join(__dirname, '../../tmp');
+export { TMP_DIR };
 
 function ensureTmpDir() {
   if (!existsSync(TMP_DIR)) mkdirSync(TMP_DIR, { recursive: true });
@@ -71,9 +69,8 @@ export function filterCookies(cookiesPath) {
     });
 
     // Write filtered cookies to data/ directory to avoid triggering file watchers
-    const dataDir = join(__dirname, '../../data');
-    if (!existsSync(dataDir)) mkdirSync(dataDir, { recursive: true });
-    const newPath = join(dataDir, 'cookies_filtered.txt');
+    if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
+    const newPath = join(DATA_DIR, 'cookies_filtered.txt');
     writeFileSync(newPath, filtered.join('\n'));
     return newPath;
   } catch (err) {
@@ -418,9 +415,8 @@ function buildYtdlpOptions({ output, format, quality, audioLanguage, isLive, isP
 }
 
 export function createYtdlpExec() {
-  const binDir = join(__dirname, '../../bin');
   const binName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
-  const localBin = join(binDir, binName);
+  const localBin = join(BIN_DIR, binName);
   return existsSync(localBin) ? create(localBin) : create('yt-dlp');
 }
 

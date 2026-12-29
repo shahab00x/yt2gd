@@ -4,18 +4,17 @@ import multer from 'multer';
 import { existsSync, mkdirSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { createReadStream } from 'fs';
-import { readFile, writeFile } from 'fs/promises';
+import { readFile } from 'fs/promises';
+import { DATA_DIR } from '../services/runtime-paths.js';
+import { trackWork } from '../services/deployment/drain.js';
 import { loadSettings, updateGdriveSettings, updateCookiesPath, updateBatchSize } from '../services/settings.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
 // Cookies file upload — store in data/ directory to avoid triggering file watchers
-const cookiesDir = join(__dirname, '../../data');
-if (!existsSync(cookiesDir)) mkdirSync(cookiesDir, { recursive: true });
 const cookiesStorage = multer.diskStorage({
-  destination: cookiesDir,
+  destination: DATA_DIR,
   filename: (req, file, cb) => cb(null, 'cookies.txt'),
 });
 const uploadCookies = multer({ storage: cookiesStorage });
@@ -110,14 +109,18 @@ router.post('/settings', requireAuth, (req, res) => {
  * POST /api/auth/cookies
  * Accepts a cookies.txt file upload and stores it in the project root.
  */
-router.post('/cookies', requireAuth, uploadCookies.single('cookies'), (req, res) => {
+router.post('/cookies', requireAuth, trackWork(async (req, res) => {
+  mkdirSync(DATA_DIR, { recursive: true });
+  await new Promise((resolve, reject) => {
+    uploadCookies.single('cookies')(req, res, err => err ? reject(err) : resolve());
+  });
   if (!req.file) {
     return res.status(400).json({ error: 'No file uploaded.' });
   }
   const cookiesPath = req.file.path;
   updateCookiesPath(cookiesPath);
   res.json({ success: true, message: 'cookies.txt saved.' });
-});
+}));
 
 /**
  * DELETE /api/auth/cookies

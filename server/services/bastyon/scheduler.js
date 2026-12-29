@@ -1,3 +1,4 @@
+import { work } from '../deployment/drain.js';
 /**
  * Bastyon Auto-Upload scheduler — periodically checks watchers for new
  * YouTube videos and auto-publishes them to Bastyon.
@@ -91,10 +92,13 @@ export function startWatcherScheduler({ intervalMs = TICK_MS } = {}) {
 
   const tick = async () => {
     if (tickRunning) return;
+    const leave = work.enter();
+    if (!leave) return;
     tickRunning = true;
     try {
       const due = watchers.listWatchers({ summaries: false }).filter((w) => watchers.isDue(w));
       for (const w of due) {
+        if (work.paused) break;
         try {
           await runWatcherCheck(w.id, { reason: 'schedule' });
         } catch (e) {
@@ -104,6 +108,7 @@ export function startWatcherScheduler({ intervalMs = TICK_MS } = {}) {
     } catch (e) {
       console.error('[Bastyon Auto] Scheduler tick failed:', e.message);
     } finally {
+      leave();
       tickRunning = false;
     }
   };

@@ -1,3 +1,4 @@
+import { DATA_DIR } from '../runtime-paths.js';
 /**
  * Bastyon draft post store — persisted drafts in data/bastyon-drafts.json and
  * downloaded files in data/bastyon-staging/<draftId>/ (outside tmp/ so the
@@ -10,11 +11,8 @@ import {
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const DATA_DIR = join(__dirname, '../../../data');
 const DRAFTS_PATH = join(DATA_DIR, 'bastyon-drafts.json');
 export const STAGING_DIR = join(DATA_DIR, 'bastyon-staging');
 
