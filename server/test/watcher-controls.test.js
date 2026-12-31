@@ -67,3 +67,20 @@ test('watcher summaries expose pending, review, retry and safely rendered status
   assert.match(watcherStateLabel(watcherStateSummary({ ...fixture, pendingReview: null })), /Legacy baseline/);
   assert.match(label, /2 pending/);
 });
+
+test('watcher badges distinguish current delivery problems from historical errors', async () => {
+  const { watcherStatus } = await import('../../client/src/views/watcher-card.js');
+  const healthy = { enabled: true, lastStatus: 'ok', recentErrors: [{ error: 'old failure' }] };
+  assert.equal(watcherStatus(healthy), 'ok');
+  assert.equal(watcherStatus({ ...healthy, retryCount: 1 }), 'retry');
+  assert.equal(watcherStatus({ ...healthy, failedCount: 1 }), 'review');
+  assert.equal(watcherStatus({ ...healthy, pendingCount: 268, availableQuota: 0 }), 'quota');
+  assert.equal(watcherStatus({ ...healthy, lastStatus: 'error' }), 'error');
+  assert.doesNotMatch(watcherStateLabel(healthy), /Unavailable|Next retry/);
+  const summary = watcherStateSummary({ sourceRevision: 1, jobs: {
+    old: { sourceRevision: 0, phase: 'failed' }, blocked: { sourceRevision: 1, phase: 'failed' },
+    retry: { sourceRevision: 1, phase: 'retry_wait' },
+  } });
+  assert.equal(summary.failedCount, 1);
+  assert.equal(summary.retryCount, 1);
+});

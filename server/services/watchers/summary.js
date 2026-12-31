@@ -16,6 +16,8 @@ export function watcherStateSummary(watcher) {
     baselineAt: watcher.baselineAt ?? null,
     lastSuccessAt: watcher.lastSuccessAt ?? null,
     pendingCount: active.length,
+    retryCount: active.filter(job => job.phase === 'retry_wait').length,
+    failedCount: jobs.filter(job => job.sourceRevision === watcher.sourceRevision && job.phase === 'failed').length,
     reviewCount: jobs.filter(job => job.phase === 'review').length + Number(Boolean(watcher.pendingReview)),
     nextAttemptAt,
     lastError: redactTransportText(watcher.lastError).slice(0, 500),

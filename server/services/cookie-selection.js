@@ -2,7 +2,9 @@ import { CookieProfileError, leaseProfile, updateProfileHealth } from './cookie-
 import { loadSettings } from './settings.js';
 
 const cooldown = 30 * 60_000;
+const sessionLimit = /session has been rate[- ]limited by YouTube/i;
 const classification = [
+  ['YTDLP_THROTTLED', sessionLimit, 'YouTube is limiting this session.'],
   ['COOKIE_EXPIRED', /(?:provided youtube account cookies are no longer valid|(?:youtube|account|session|authentication) cookies (?:have expired|are (?:expired|invalid)|are no longer valid)|youtube session (?:has expired|is invalid))/i, 'The YouTube session has expired. Replace the cookie profile.'],
   ['YTDLP_THROTTLED', /http error 429|too many requests/i, 'YouTube is limiting requests. Try again later.'],
   ['YTDLP_ACCESS', /http error (?:401|403)|sign in|login required|private video|forbidden/i, 'The source requires access or is restricted.'],
@@ -18,6 +20,12 @@ export function isYouTubeUrl(value) {
     return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.port &&
       (url.hostname === 'youtu.be' || url.hostname === 'youtube.com' || url.hostname.endsWith('.youtube.com'));
   } catch { return false; }
+}
+
+function sessionWait(delay) {
+  const error = new CookieProfileError('YTDLP_THROTTLED', 'YouTube has rate-limited this session. Waiting before retrying.', 429);
+  error.retryAfterMs = delay;
+  return error;
 }
 
 function failureInfo(error) {
@@ -62,6 +70,7 @@ export async function withYoutubeCookies(url, {
     if (!profile) continue;
     const time = now();
     if (profile.cooldownUntil > time) {
+      if (profile.errorCode === 'YTDLP_THROTTLED') throw sessionWait(profile.cooldownUntil - time);
       next = Math.min(next, profile.cooldownUntil);
       continue;
     }
@@ -82,6 +91,11 @@ export async function withYoutubeCookies(url, {
       signal?.throwIfAborted();
       if (error.code === 'STORE_UNAVAILABLE') throw error;
       const [code, , message] = failureInfo(error);
+      if (code === 'YTDLP_THROTTLED' && sessionLimit.test(error.stderr || error.message)) {
+        const delay = Math.max(60 * 60_000, error.retryAfterMs || 0);
+        if (!readOnly) updateProfileHealth(lease, { status: 'error', cooldownUntil: now() + delay, errorCode: code });
+        throw sessionWait(delay);
+      }
       if (code !== 'COOKIE_EXPIRED') throw new CookieProfileError(code, message, 422);
       const cooldownUntil = now() + cooldown;
       next = Math.min(next, cooldownUntil);

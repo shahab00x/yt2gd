@@ -214,6 +214,54 @@ test('a pinned Drive watcher stops after the newest batch even when date checks 
   for (const id of [C, D]) assert.equal(watchers.findJob(w.id, id).phase, 'pending');
 });
 
+test('legacy channel reports a blocked date lookup and resumes without losing the new video', async () => {
+  // Shape written by the pre-Astra scheduler, including a pinned folder without a parent ID.
+  const legacy = {
+    id: 'legacy', name: 'legacy', enabled: true, type: 'channel',
+    sourceUrl: 'https://www.youtube.com/@fixture/videos', seeded: true,
+    seenVideoIds: [A], maxEntriesSeen: 1, createdAt: Date.now() - 60_000,
+    uploadLog: [{ videoId: A, fileId: 'old-file', at: Date.now() }],
+    driveFolderId: 'folder-1', keepFiles: 1, checkIntervalMinutes: 15,
+  };
+  writeFileSync(WATCHERS_FILE, JSON.stringify({ watchers: [legacy] }));
+  watchers.prepareWatchers();
+  const entries = [entry(B, 200), entry(A, 100)];
+  const first = makeDeps({ entries, fetchDateImpl: () => {
+    throw Object.assign(new Error('private diagnostic'), { code: 'YTDLP_ACCESS' });
+  } });
+  const result = await runWatcherCheck(legacy.id, first.deps);
+  assert.equal(first.calls.downloads.length, 0);
+  const blocked = watchers.getWatcher(legacy.id);
+  assert.equal(blocked.lastStatus, 'error');
+  assert.match(blocked.lastError, /YTDLP_ACCESS/);
+  assert.doesNotMatch(blocked.lastError, /private diagnostic/);
+  assert.equal(result.warnings[0], blocked.lastError);
+  const retryAt = watchers.findJob(legacy.id, B).nextAttemptAt;
+  const second = makeDeps({ entries, now: () => retryAt });
+  await runWatcherCheck(legacy.id, second.deps);
+  assert.equal(second.calls.uploads.length, 1);
+  assert.equal(second.calls.uploads[0].options.appProperties.videoId, B);
+  assert.equal(watchers.getWatcher(legacy.id).lastStatus, 'ok');
+});
+
+test('YouTube rate limiting interrupts the batch and leaves remaining videos untouched', async () => {
+  const w = makeWatcher({ keepFiles: 3 });
+  watchers.markSeeded(w.id, [D]);
+  const start = Date.now();
+  const { deps, calls } = makeDeps({
+    entries: [entry(A, 400), entry(B, 300), entry(C, 200), entry(D, 100)],
+    now: () => start,
+    fetchDateImpl: () => {
+      throw Object.assign(new Error('limited'), { code: 'YTDLP_THROTTLED', retryAfterMs: 3600000 });
+    },
+  });
+  await runWatcherCheck(w.id, deps);
+  assert.equal(calls.dates.length, 1);
+  assert.equal(calls.downloads.length, 0);
+  assert.equal(watchers.findJob(w.id, A).nextAttemptAt, start + 3600000);
+  assert.equal(watchers.findJob(w.id, B).phase, 'pending');
+});
+
 test('a manual replacement uploads without pruning a mixed folder', async () => {
   const w = makeWatcher({ keepFiles: 2 });
   watchers.markSeeded(w.id, []);

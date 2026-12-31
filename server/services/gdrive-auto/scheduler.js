@@ -51,6 +51,7 @@ export function runWatcherCheck(id, {
       const ready = [];
       for (const job of selected) {
         const classified = await classifyOne(job);
+        if (result.youtubePaused) return [];
         if (classified) ready.push(classified);
       }
       return ready;
@@ -147,6 +148,7 @@ export function runWatcherCheck(id, {
       });
     };
     const selected = watcher.driveFolderId ? await checkDates(plan.candidates) : plan.candidates;
+    if (result.youtubePaused) return;
     if (!selected.length) {
       await retain();
       return;
@@ -207,7 +209,7 @@ export function runWatcherCheck(id, {
           const code = quotaRejected ? 'DRIVE_QUOTA_EXCEEDED' : classifyDownloadFailure(err, signal);
           fail(job, err, retryTransition(job, code, 'pending', { now: now(), serverDelayMs: err.retryAfterMs || 0 }));
         }
-        if (quotaRejected) break;
+        if (quotaRejected || (!dispatched && ['YTDLP_THROTTLED', 'COOKIES_WAIT'].includes(err.code))) break;
       } finally {
         try {
           if (keepFile) tempJobs.mark(temp.id, 'uncertain');

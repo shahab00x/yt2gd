@@ -69,9 +69,17 @@ export function watcherStateLabel(watcher) {
   const baseline = watcher.baselineStatus === 'review' ? 'Baseline needs review'
     : watcher.baselineStatus === 'awaiting' ? 'Awaiting baseline'
       : watcher.baselineAt == null ? 'Legacy baseline' : `Baseline ${dateLabel(watcher.baselineAt)}`;
-  const quota = watcher.availableQuota === undefined ? ''
-    : ` · ${watcher.availableQuota} slots for new videos · Next slot ${dateLabel(watcher.nextQuotaAt)}`;
-  return `${baseline} · Last success ${dateLabel(watcher.lastSuccessAt)} · ${watcher.pendingCount || 0} pending · ${watcher.reviewCount || 0} need review · Next retry ${dateLabel(watcher.nextAttemptAt)}${quota}`;
+  const parts = [baseline, watcher.lastSuccessAt ? `Last success ${dateLabel(watcher.lastSuccessAt)}` : 'No uploads yet',
+    `${watcher.pendingCount || 0} pending`];
+  if (watcher.reviewCount) parts.push(`${watcher.reviewCount} need review`);
+  if (watcher.nextAttemptAt && watcher.availableQuota !== 0) {
+    parts.push(watcher.nextAttemptAt <= Date.now() ? 'Retry due at next check' : `Retry after ${dateLabel(watcher.nextAttemptAt)}`);
+  }
+  if (watcher.availableQuota !== undefined) {
+    parts.push(`${watcher.availableQuota} slots for new videos`);
+    if (watcher.nextQuotaAt) parts.push(`Next slot ${dateLabel(watcher.nextQuotaAt)}`);
+  }
+  return parts.join(' · ');
 }
 
 function showPlan(plan, { title, confirmLabel, decision, disabled = false, summary }) {

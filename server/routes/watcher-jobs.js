@@ -35,7 +35,7 @@ export function registerWatcherJobRoutes(router, { store, kind, lock, toError, d
             const patch = action === 'retry' ? retryJob(job) : resolution(job, input, kind);
             if (patch.phase !== 'succeeded' && patch.phase !== 'cancelled' &&
                 (job.sourceRevision !== watcher.sourceRevision ||
-                  job.destinationId !== (kind === 'bastyon' ? watcher.accountId : watcher.driveFolderId))) {
+                  job.destinationId !== (kind === 'bastyon' ? watcher.accountId : watcher.driveFolderId || null))) {
               throw new WatcherRunError('DESTINATION_CHANGED', 'This job belongs to a previous source or destination.');
             }
             let evidence;

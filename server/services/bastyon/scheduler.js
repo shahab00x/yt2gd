@@ -64,6 +64,7 @@ export function runWatcherCheck(id, {
         storeJob(job.id, { candidateAt: at });
       }
       const ready = await classifyOne(job);
+      if (result.youtubePaused) break;
       if (!ready) continue;
       const next = check();
       if (!getAccount(next.accountId)) throw new WatcherRunError('WATCHER_STALE', 'The destination account changed during the check.');
@@ -144,6 +145,7 @@ export function runWatcherCheck(id, {
           draft = null;
         }
         fail(job, error, { ...patch, draftId: draft?.id ?? null });
+        if (!publishing && ['YTDLP_THROTTLED', 'COOKIES_WAIT'].includes(code)) break;
       }
     }
   });

@@ -55,6 +55,8 @@ export async function fetchUploadDate(videoUrl, { abortSignal = null, cookiePoli
   if (!clean) return null;
   const stdout = await runYtdlpExec(clean, {
     skipDownload: true, noPlaylist: true, print: 'upload_date',
+    // Metadata can be available even when yt-dlp cannot select a media format.
+    ignoreNoFormatsError: true, noJsRuntimes: true, jsRuntimes: 'node', remoteComponents: 'ejs:github',
     socketTimeout: 60, userAgent: DEFAULT_UA, noWarnings: true,
   }, { abortSignal, cookiePolicy, onProfile });
   return String(stdout || '').match(/(\d{8})/)?.[1] ?? null;

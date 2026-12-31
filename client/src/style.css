@@ -442,6 +442,21 @@ body::before {
   border: 1px solid var(--border);
 }
 
+.history-item.watcher-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  margin-bottom: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.history-item.watcher-card .file-meta { color: var(--text-secondary); }
+.watcher-errors summary { cursor: pointer; width: fit-content; }
+.watcher-errors summary:hover { color: var(--text-primary); }
+.watcher-errors[open] { max-height: 14rem; overflow-y: auto; }
+.watcher-errors p { padding: 6px 0; border-top: 1px solid var(--border); }
+
 .history-item .file-icon {
   font-size: 1.4rem;
   flex-shrink: 0;

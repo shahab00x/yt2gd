@@ -66,6 +66,20 @@ test('Only an expired session rotates, keeps the preferred profile, and limits c
   assert.deepEqual(completed, [b.id, c.id]);
   assert.equal(listProfiles().find(profile => profile.id === b.id).status, 'available');
 
+  const start = Date.now();
+  const policy = { ids: [b.id, c.id], now: () => start };
+  let attempts = 0;
+  const throttled = () => {
+    attempts++;
+    throw new Error('The current session has been rate-limited by YouTube for up to an hour.');
+  };
+  await assert.rejects(withYoutubeCookies(youtube, { ...policy, readOnly: true }, throttled), { code: 'YTDLP_THROTTLED' });
+  assert.equal(listProfiles().find(p => p.id === b.id).cooldownUntil, null);
+  await assert.rejects(withYoutubeCookies(youtube, policy, throttled), { code: 'YTDLP_THROTTLED', retryAfterMs: 3600000 });
+  await assert.rejects(withYoutubeCookies(youtube, policy, throttled), { code: 'YTDLP_THROTTLED' });
+  assert.equal(attempts, 2);
+  assert.equal((await withYoutubeCookies(youtube, { ...policy, now: () => start + 3600000 }, syntheticOperation)).profileId, b.id);
+
   const discovery = planDiscovery({ seeded: true, baselineStatus: 'ready', acceptedListingIds: ['aaaaaaaaaaa'],
     acceptedProfileId: a.id, seenVideoIds: ['aaaaaaaaaaa'] }, { entries: [{ videoId: 'bbbbbbbbbbb' }] }, { profileId: b.id });
   assert.equal(discovery.review.reason, 'changed_profile_catalog');

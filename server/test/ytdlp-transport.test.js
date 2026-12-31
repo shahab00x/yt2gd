@@ -42,6 +42,10 @@ if (args.includes('--dump-single-json')) {
   assert.equal(meta.title, 'Fixture');
   const invocations = f.read('arguments.jsonl').trim().split('\n').map(JSON.parse);
   assert.equal(invocations.length, 4);
+  const dateArgs = invocations.find(args => args.includes('upload_date'));
+  assert.ok(dateArgs.includes('--ignore-no-formats-error'));
+  assert.ok(dateArgs.includes('--skip-download'));
+  assert.equal(dateArgs[dateArgs.indexOf('--js-runtimes') + 1], 'node');
   for (const args of invocations) {
     assert.ok(args.includes('--ignore-config'));
     assert.equal(args.includes('--no-check-certificates'), false);

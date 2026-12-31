@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createFixture, loginApp, requestApp } from '../../test/helpers.js';
-import { retryTransition } from './recovery.js';
+import { canRetry, retryTransition } from './recovery.js';
 
 test('safe retries wait five bounded intervals and cancellation and locks never spend attempts', () => {
+  const failed = retryTransition({}, 'DOWNLOAD_REVIEW', 'pending');
+  assert.equal(canRetry(failed), true);
+  assert.equal(canRetry({ ...failed, reviewFrom: 'uploading' }), false);
+  assert.equal(canRetry({ ...failed, fileId: 'receipt' }), false);
   const delays = [1, 5, 15, 60, 240];
   const now = 10_000;
   for (const [attempt, minutes] of delays.entries()) {
@@ -63,6 +67,26 @@ test('startup repair, versioned resolution and cleanup-only retries never dispat
   const headers = { cookie: login.headers['set-cookie'][0].split(';')[0], 'x-csrf-token': login.json.csrfToken };
   const path = '/api/bastyon/watchers/' + w.id + '/jobs';
   const call = (url, method, json) => requestApp(app, url, { method, json, headers });
+  const unbound = driveWatchers.createWatcher({
+    type: 'channel', name: 'Before first upload', sourceUrl: 'https://youtube.com/@fixture/videos',
+  });
+  let blocked;
+  driveWatchers.mutateWatcher(unbound.id, current => {
+    blocked = newWatcherJob(current, 'bbbbbbbbbbb', {
+      phase: 'failed', errorCode: 'COOKIES_UNAVAILABLE', resumePhase: 'pending',
+    });
+    current.jobs[blocked.id] = blocked;
+  });
+  const retryPath = '/api/gdrive/watchers/' + unbound.id + '/jobs/' + encodeURIComponent(blocked.id) + '/retry';
+  const retried = await call(retryPath, 'POST', { version: blocked.version });
+  assert.equal(retried.status, 200);
+  assert.equal(retried.json.job.phase, 'pending');
+  driveWatchers.mutateWatcher(unbound.id, current => {
+    Object.assign(current.jobs[blocked.id], { phase: 'failed', errorCode: 'COOKIES_UNAVAILABLE' });
+    current.driveFolderId = 'changed-folder';
+  });
+  const changed = await call(retryPath, 'POST', { version: retried.json.job.version });
+  assert.equal(changed.json.code, 'DESTINATION_CHANGED');
   const list = await call(path + '?limit=1', 'GET');
   assert.equal(list.status, 200);
   assert.equal(list.json.jobs[0].expectedTxid, txid);

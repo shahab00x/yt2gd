@@ -3,7 +3,7 @@ import { validMediaUrl } from '../bastyon/media.js';
 import { redactTransportText } from '../transport-text.js';
 
 const delays = [1, 5, 15, 60, 240].map(minutes => minutes * 60_000);
-const transient = new Set(['DOWNLOAD_FAILED', 'FUNDING_UNAVAILABLE', 'DRIVE_QUOTA_EXCEEDED', 'MEDIA_UNAVAILABLE']);
+const transient = new Set(['DOWNLOAD_FAILED', 'YTDLP_THROTTLED', 'FUNDING_UNAVAILABLE', 'DRIVE_QUOTA_EXCEEDED', 'MEDIA_UNAVAILABLE']);
 const repairable = new Set(['PAYLOAD_TOO_LARGE', 'INVALID_POST_TEXT', 'INSUFFICIENT_FUNDS', 'PREPARATION_FAILED',
   'SIGNING_FAILED', 'TRIM_UNAVAILABLE', 'NORMALIZE_UNAVAILABLE', 'ACCOUNT_UNAVAILABLE', 'COOKIES_UNAVAILABLE', 'COOKIES_WAIT', 'COOKIE_EXPIRED']);
 export const jobVersion = job => job.version ?? 1;
@@ -11,7 +11,7 @@ const txidPattern = /^[a-f0-9]{64}$/;
 
 export function classifyDownloadFailure(error, signal) {
   if (signal?.aborted || error.code === 'ABORT_ERR') return 'PUBLISH_CANCELLED';
-  if (['COOKIES_WAIT', 'COOKIES_UNAVAILABLE', 'COOKIE_EXPIRED'].includes(error.code)) return error.code;
+  if (['COOKIES_WAIT', 'COOKIES_UNAVAILABLE', 'COOKIE_EXPIRED', 'YTDLP_THROTTLED'].includes(error.code)) return error.code;
   if (['DOWNLOAD_FAILED', 'YTDLP_NETWORK'].includes(error.code) || /timeout|timed out|connection reset|temporar|http error 5[0-9]{2}|network is unreachable/i.test(error.message)) {
     return 'DOWNLOAD_FAILED';
   }
@@ -39,6 +39,10 @@ export function checkJobVersion(job, input) {
 }
 
 export function canRetry(job) {
+  // A download failure is recorded before any upload is dispatched.
+  if (job.phase === 'failed' && job.errorCode === 'DOWNLOAD_REVIEW' && job.resumePhase === 'pending') {
+    return !job.reviewFrom && !job.fileId && !job.mediaUrl && !job.txid && !job.expectedTxid;
+  }
   return (job.phase === 'succeeded' && job.cleanupPending) ||
     (['failed', 'retry_wait', 'media_ready', 'staged'].includes(job.phase) &&
       !job.expectedTxid && !job.reviewFrom && (transient.has(job.errorCode) || repairable.has(job.errorCode)));

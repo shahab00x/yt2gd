@@ -118,8 +118,12 @@ export function createWatcherRunner(watchers, kind) {
         watcher = check();
         if (!validUploadDay(date)) {
           const wait = Math.max((watcher.checkIntervalMinutes || 15) * 60_000, failure?.retryAfterMs || 0);
-          storeJob(job.id, { profileId, phase: failure?.code === 'COOKIES_UNAVAILABLE' ? 'failed' : 'retry_wait',
-            nextAttemptAt: now() + wait, errorCode: failure?.code || 'UNKNOWN_DATE', resumePhase: 'pending' });
+          if (['YTDLP_THROTTLED', 'COOKIES_WAIT'].includes(failure?.code)) result.youtubePaused = true;
+          const blocked = failure?.code === 'COOKIES_UNAVAILABLE';
+          const errorCode = /^(?:YTDLP_[A-Z_]+|COOKIES_WAIT|COOKIES_UNAVAILABLE|COOKIE_EXPIRED)$/.test(failure?.code)
+            ? failure.code : 'UNKNOWN_DATE';
+          storeJob(job.id, { profileId, phase: blocked ? 'failed' : 'retry_wait',
+            nextAttemptAt: blocked ? null : now() + wait, errorCode, resumePhase: 'pending' });
           return null;
         }
         watcher = mutate(current => {
@@ -214,9 +218,18 @@ export function createWatcherRunner(watchers, kind) {
       }
 
       mutate(watcher => {
+        const waiting = Object.values(watcher.jobs).find(job =>
+          job.sourceRevision === watcher.sourceRevision && ['retry_wait', 'failed'].includes(job.phase) &&
+          !job.bypassDate && watcher.type === 'channel' && !job.uploadDate && !watcher.dateCache?.[job.videoId] &&
+          job.resumePhase === 'pending');
+        if (waiting) {
+          const action = waiting.phase === 'failed' ? 'Check Settings and retry in Delivery jobs.' : 'Will retry automatically.';
+          result.warnings.unshift(`YouTube publication date unavailable (${waiting.errorCode}). ${action}`);
+        }
+        const hasErrors = result.failed.length || waiting;
         watcher.lastStatus = result.reason === 'vault_locked' ? 'skipped_locked'
-          : result.setupError || (result.failed.length && !result.uploaded.length) ? 'error'
-            : result.failed.length ? 'mixed' : 'ok';
+          : result.setupError || (hasErrors && !result.uploaded.length) ? 'error'
+            : hasErrors ? 'mixed' : 'ok';
         watcher.lastError = result.setupError || result.warnings[0] ||
           (result.failed.length ? `${result.failed.length} delivery operation(s) need attention.` : '');
       });
