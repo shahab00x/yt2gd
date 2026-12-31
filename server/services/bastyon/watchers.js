@@ -26,6 +26,7 @@ export { quotaWindowMs } from '../watchers/ordering.js';
 import { watcherStateSummary } from '../watchers/summary.js';
 import { AUDIO_LANGUAGES } from '../downloader.js';
 import { POST_DEFAULTS, postOptions, validatePostOptions } from './composition.js';
+import { isUnlocked } from './vault.js';
 import { MAX_TAGS } from './constants.js';
 
 const WATCHERS_PATH = join(DATA_DIR, 'bastyon-watchers.json');
@@ -380,8 +381,10 @@ export function remainingQuota(watcher) {
 }
 
 /** Whether a scheduled tick should run this watcher now. */
-export function isDue(watcher, now = Date.now()) {
+export function isDue(watcher, now = Date.now(), unlocked = isUnlocked()) {
   if (!watcher.enabled) return false;
+  // Resume pending deliveries on unlock without polling every tick while locked.
+  if (watcher.lastStatus === 'skipped_locked' && unlocked) return true;
   const intervalMs = (watcher.checkIntervalMinutes || WATCHER_DEFAULTS.checkIntervalMinutes) * 60 * 1000;
   return now - (watcher.lastCheckAt || 0) >= intervalMs;
 }

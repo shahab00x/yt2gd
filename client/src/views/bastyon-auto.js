@@ -206,7 +206,7 @@ export function renderBastyonAuto(username, onNavigate) {
               <p class="hint" id="watcher-post-size"></p>
             </div>
           </fieldset>
-          <p class="hint" id="watcher-mode-hint">Channel mode: uploads videos posted <strong>after creation</strong> — the archive is never backfilled. Oldest first, up to the upload quota, each video once. Videos that can't download yet (e.g. still live) retry automatically.</p>
+          <p class="hint" id="watcher-mode-hint">Channel mode: uploads videos posted <strong>after creation</strong> — the archive is never backfilled. Oldest untouched videos first, up to the watcher quota. Videos that can't download yet (e.g. still live) retry automatically.</p>
           <fieldset style="margin-top:12px">
             <legend>YouTube cookie profiles</legend>
             <div id="watcher-cookie-profiles"></div>
@@ -224,11 +224,12 @@ export function renderBastyonAuto(username, onNavigate) {
           <ul style="color:var(--text-secondary); font-size:0.9rem; line-height:1.7; margin:0; padding-left:20px;">
             <li>Every minute the server checks watchers whose interval has elapsed (one at a time).</li>
             <li>Pointing a watcher at a channel with hundreds of videos is safe: existing videos are remembered and <strong>skipped</strong> — only videos posted after creation upload, oldest first, up to the upload quota (e.g. 1 per 12 hours for ~2 videos/day at even intervals).</li>
+            <li>Each available slot goes to the oldest untouched video first. Videos seen only in the listing stay untouched. Failed attempts use a slot. Retries can reuse their slot until it expires.</li>
             <li>Channel watchers additionally skip anything published before creation (per-video date check). Playlist watchers have no date rule: anything you add uploads.</li>
             <li>Suspiciously thin polls (throttled/truncated listings) abort the check instead of uploading, and per-video publish dates backstop the creation-date rule.</li>
             <li>Channels: currently-live and upcoming streams are skipped; finished livestreams upload like normal videos. A stream that is still live when checked is retried on later checks.</li>
             <li>Use <strong>Delivery jobs</strong> to review a receipt or retry a safe step. Saved drafts are editable in Bastyon Uploader before broadcast.</li>
-            <li>While the vault is <strong>locked</strong> (e.g. after a server restart) checks are paused — unlock it in Bastyon Uploader to resume. Nothing uploads twice.</li>
+            <li>While the vault is <strong>locked</strong>, discovery continues at the configured interval. Unlock it in Bastyon Uploader to resume delivery.</li>
           </ul>
         </div>
       </main>
@@ -377,8 +378,8 @@ export function renderBastyonAuto(username, onNavigate) {
 
   // ---------------- Form ----------------
   const MODE_HINTS = {
-    channel: 'Channel mode: uploads videos posted <strong>after creation</strong> — the archive is never backfilled. Oldest first, up to the upload quota, each video once. Videos that can\'t download yet (e.g. still live) retry automatically.',
-    playlist: 'Playlist mode: uploads <strong>newly added</strong> videos — existing items are remembered and skipped. Any video you add uploads, however old it is (playlists ignore video age). Oldest first, up to the upload quota, each video once.',
+    channel: 'Channel mode: uploads videos posted <strong>after creation</strong> — the archive is never backfilled. Oldest untouched videos first, up to the watcher quota. Videos that can\'t download yet (e.g. still live) retry automatically.',
+    playlist: 'Playlist mode: uploads <strong>newly added</strong> videos — existing items are remembered and skipped. Any video you add uploads, however old it is (playlists ignore video age). Oldest untouched videos first, up to the watcher quota.',
   };
   document.getElementById('watcher-type').addEventListener('change', (e) => {
     const isPlaylist = e.target.value === 'playlist';

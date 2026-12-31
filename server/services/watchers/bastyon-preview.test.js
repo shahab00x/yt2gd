@@ -49,14 +49,18 @@ test('Bastyon review previews show ignored videos and prospective deliveries in 
   assert.deepEqual(accepted.json.deliveryPreview, {
     reviewReason: 'unverified_legacy_history',
     ignored: [{ ...published, reason: 'published' }, { ...known, reason: 'already_seen' }],
-    upcoming: [{ ...pending, reason: 'retry_wait' }, { ...oldest, reason: 'eligible' }, { ...newest, reason: 'eligible' }],
+    upcoming: [
+      { ...oldest, reason: 'eligible', proposed: true },
+      { ...newest, reason: 'eligible', proposed: true },
+      { ...pending, reason: 'retry_wait', proposed: false },
+    ],
   });
   const reseeded = (await preview('reseed')).json.deliveryPreview;
   assert.deepEqual(reseeded.ignored, [
     { ...newest, reason: 'baseline' }, { ...oldest, reason: 'baseline' },
     { ...published, reason: 'published' }, { ...known, reason: 'already_seen' },
   ]);
-  assert.deepEqual(reseeded.upcoming, [{ ...pending, reason: 'retry_wait' }]);
+  assert.deepEqual(reseeded.upcoming, [{ ...pending, reason: 'retry_wait', proposed: false }]);
   assert.deepEqual(watchers.getWatcher(watcher.id), before);
   assert.equal(checks, 0);
 

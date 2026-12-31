@@ -1,5 +1,15 @@
 # Astra operations
 
+## Bastyon Auto quota and video order
+
+Each watcher gives available slots to the **oldest untouched videos first**. An untouched video has appeared in a listing but has never been selected for an individual date check or download. The first accepted listing establishes the baseline. Videos already present at that point are skipped.
+
+For example, with two slots available and ten new videos, the watcher checks only the oldest two individually. The other eight stay pending without per-video yt-dlp requests. When slots reopen, the oldest of those eight goes first, ahead of later arrivals and retries that need a new slot. Channel order follows publication timestamps when available, otherwise the channel listing. Playlist order follows the configured end where new items appear, regardless of publication date.
+
+The quota uses a rolling window. A failed download, missing date or date check that rules out a video still uses a slot. A retry can reuse its own unexpired slot. A successful upload counts once, with its window measured from success. The watcher continues fetching the flat source listing at its normal interval.
+
+In Preview, **Selected for this check** shows the current batch. **Deferred** includes videos waiting for quota or a retry time. The pending count can exceed the quota.
+
 ## yt-dlp release and recovery
 
 Application installs, scheduled checks and Settings use the same checked-in [release manifest](../scripts/yt-dlp-release.json). Scheduled checks install that pinned version when it differs from the current binary. The Unix asset requires a supported Python installation. The Windows assets cover x64 and ARM64.

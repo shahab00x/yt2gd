@@ -8,6 +8,7 @@ import * as watchers from './watchers.js';
 import { fetchSourceListing, fetchUploadDate } from './monitor.js';
 import { publishDraftById } from './publisher.js';
 import { composePost } from './composition.js';
+import { classifyDelivery, compareBastyonJobs, quotaWindowMs } from '../watchers/ordering.js';
 import { retryTransition, classifyDownloadFailure } from '../watchers/recovery.js';
 
 const run = createWatcherRunner(watchers, 'bastyon');
@@ -37,16 +38,30 @@ export function runWatcherCheck(id, {
       return;
     }
 
-    for (const job of [...context.jobs].sort((a, b) => a.rank - b.rank)) {
-      const current = check();
+    const candidates = [];
+    for (const job of context.jobs) {
       if (job.destinationId !== account.id) {
         storeJob(job.id, { phase: 'review', errorCode: 'DESTINATION_CHANGED' });
-        continue;
+      } else {
+        candidates.push(job);
       }
+    }
+    // Select once before any per-video request. A failed lookup or download
+    // must not cause the scheduler to walk the rest of the listing.
+    const plan = classifyDelivery(check(), candidates, { now: now() });
+    result.skippedOverLimit += plan.waitingForQuota.length;
+    for (const job of plan.excluded) await classifyOne(job);
+    const selected = [...plan.ready, ...plan.lookups];
+    for (const job of selected.sort(compareBastyonJobs)) {
+      const current = check();
       if (!isUnlocked()) {
         result.skipped = true;
         result.reason = 'vault_locked';
         break;
+      }
+      const at = now();
+      if (!(job.candidateAt > at - quotaWindowMs(current))) {
+        storeJob(job.id, { candidateAt: at });
       }
       const ready = await classifyOne(job);
       if (!ready) continue;

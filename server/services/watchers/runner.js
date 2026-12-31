@@ -101,7 +101,7 @@ export function createWatcherRunner(watchers, kind) {
 
     async function classifyOne(job) {
       let watcher = check();
-      let eligibility = classifyDelivery(watcher, [job], { now: now(), kind });
+      let eligibility = classifyDelivery(watcher, [watcher.jobs[job.id]], { now: now(), kind });
       if (eligibility.lookups.length) {
         let date;
         let profileId = job.profileId;
@@ -219,8 +219,6 @@ export function createWatcherRunner(watchers, kind) {
             : result.failed.length ? 'mixed' : 'ok';
         watcher.lastError = result.setupError || result.warnings[0] ||
           (result.failed.length ? `${result.failed.length} delivery operation(s) need attention.` : '');
-        // A locked watcher with pending work remains due when the vault unlocks.
-        if (result.reason === 'vault_locked' && jobs.length) watcher.lastCheckAt = initial.lastCheckAt || 0;
       });
       return result;
     } catch (err) {

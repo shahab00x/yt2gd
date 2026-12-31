@@ -67,7 +67,9 @@ Use fixtures for fresh installation, old settings, encrypted account placeholder
 
 ## V05 · Ordering
 
-Use untimestamped additions A, B, C and keep two. End mode retains C and B. Start mode retains A and B. First latest chooses C or A respectively. Future mode seeds all. A failed first latest remains the same job after another addition. Test reordered seen entries and timestamps disagreeing with playlist order. For channels verify known old, unknown then valid, and current dates. Older valid candidates survive exclusion of a newer ineligible one. A late low-ranked retry never evicts a newer success. Exhausted quota performs zero date requests, reserves no extra slots and resumes on expiry. Reset during the window does not replenish quota.
+Use untimestamped additions A, B, C and keep two. End mode retains C and B. Start mode retains A and B. First latest chooses C or A respectively. Future mode seeds all. A failed first latest remains the same job after another addition. Test reordered seen entries and timestamps disagreeing with playlist order. For channels verify known old, unknown then valid, and current dates. Older valid candidates survive exclusion of a newer ineligible one. A late low-ranked retry never evicts a newer success. Exhausted quota starts no individual requests for additional videos. Reset during the window does not replenish quota.
+
+For Bastyon, seed A and discover B, C and D in that order with two slots. Return an unknown date for B and fail the download for C. Verify that D receives no individual request on this or the next poll within the window. Add E and expire both slots. Even though B is due for retry, the next two individual queries must be D then E. Verify that the preview matches this order.
 
 ## V06 · Recovery
 

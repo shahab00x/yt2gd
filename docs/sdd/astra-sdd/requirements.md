@@ -27,9 +27,11 @@ When persisted state is invalid or unreadable, the affected subsystem shall stop
 
 ## R05 · Eligibility and ordering
 
-For channel discoveries after seeding, an unknown publication day shall defer the item. A known pre-creation video shall be excluded. Playlist additions shall remain eligible regardless of publication age. When quota is exhausted the system shall continue discovery without further date lookups for that watcher. The system shall cache known dates, expose pending counts and show the next available quota slot.
+For channel discoveries after seeding, an unknown publication day shall defer the item. A known pre-creation video shall be excluded. Playlist additions shall remain eligible regardless of publication age. When no new slots are available, the watcher shall continue flat listing discovery without starting individual lookups or downloads for additional videos. The system shall cache known dates, expose pending counts and show the next available quota slot.
 
-Bastyon shall process eligible items oldest first. Drive shall keep the newest eligible items by the stable order in D05, including after a delayed retry. A playlist watcher shall let the user choose whether new items appear at the start or end. Preview, first check, selection and retention shall agree. Failed replacements shall not trigger deletion of prior files.
+Bastyon shall allocate each available slot to the oldest untouched eligible video before considering retries that need a new slot. Listing discovery alone shall leave a video untouched. The rolling quota shall limit distinct videos selected for date checks, downloads and uploads. An unsuccessful attempt shall retain its slot until expiry. A retry may reuse that slot. Excess discoveries shall wait for a later window in their original order. Preview and scheduled checks shall use the same selection rules.
+
+Drive shall keep the newest eligible items by the stable order in D05, including after a delayed retry. A playlist watcher shall let the user choose whether new items appear at the start or end. Preview, first check, selection and retention shall agree. Failed replacements shall not trigger deletion of prior files.
 
 ## R06 · Recoverable delivery
 

@@ -32,7 +32,10 @@ function videoList(title, items, emptyText, ordered = false) {
   for (const item of items) {
     const row = element('li', { style: 'margin-bottom:6px' });
     row.append(element('span', { text: item.title || item.videoId }));
-    const status = videoStatus.get(item.reason);
+    const status = [
+      item.proposed === true ? 'Proposed' : item.proposed === false ? 'Already queued' : '',
+      videoStatus.get(item.reason),
+    ].filter(Boolean).join(' · ');
     if (status) row.append(element('div', { className: 'file-meta', text: status }));
     list.append(row);
   }
@@ -47,15 +50,18 @@ function showDeliveryPreview(dialog, preview, reseed) {
     className: 'hint',
     text: reseed
       ? 'Videos in the current listing will be remembered. Existing delivery jobs can still run.'
-      : 'Videos are checked in the listed order. Eligibility, retry timing and quota can affect when they publish.',
+      : 'Preview does not queue videos. Running this check saves proposed videos. Only selected videos get individual checks or downloads. Channel videos published before the watcher start date are skipped.',
   }));
   const lists = element('div', {
     style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:12px;margin-top:12px',
   });
+  const deferred = preview.upcoming.filter(item => ['quota', 'retry_wait'].includes(item.reason));
+  const selected = preview.upcoming.filter(item => !['quota', 'retry_wait'].includes(item.reason));
   lists.append(
     videoList('Ignored this check', preview.ignored, 'No videos to ignore.'),
-    videoList('Upcoming deliveries', preview.upcoming, 'No upcoming deliveries in this preview.', true),
+    videoList('Selected for this check', selected, 'No videos selected.', true),
   );
+  if (deferred.length) lists.append(videoList('Deferred', deferred, '', true));
   dialog.append(lists);
 }
 
@@ -64,7 +70,7 @@ export function watcherStateLabel(watcher) {
     : watcher.baselineStatus === 'awaiting' ? 'Awaiting baseline'
       : watcher.baselineAt == null ? 'Legacy baseline' : `Baseline ${dateLabel(watcher.baselineAt)}`;
   const quota = watcher.availableQuota === undefined ? ''
-    : ` · ${watcher.availableQuota} quota slots · Next slot ${dateLabel(watcher.nextQuotaAt)}`;
+    : ` · ${watcher.availableQuota} slots for new videos · Next slot ${dateLabel(watcher.nextQuotaAt)}`;
   return `${baseline} · Last success ${dateLabel(watcher.lastSuccessAt)} · ${watcher.pendingCount || 0} pending · ${watcher.reviewCount || 0} need review · Next retry ${dateLabel(watcher.nextAttemptAt)}${quota}`;
 }
 

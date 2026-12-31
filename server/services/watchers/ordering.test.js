@@ -88,7 +88,8 @@ test('a quota held by successful events and reservations defers all date request
   assert.equal(classifyDelivery(filled, jobs, { now }).ready.length, 0);
   const later = classifyDelivery(filled, jobs, { now: status.nextQuotaAt });
   assert.equal(later.quota.remaining, 1);
-  assert.equal(later.lookups.length, 2);
+  assert.deepEqual(labels(later.lookups), ['B']);
+  assert.deepEqual(labels(later.waitingForQuota), ['A']);
   const permanentlyHeld = { ...watcher, dailyLimit: 1, jobs: { held } };
   assert.equal(quotaStatus(permanentlyHeld, now).nextQuotaAt, null);
   assert.equal(quotaStatus(permanentlyHeld, now).blockedReason, 'quota_reserved');

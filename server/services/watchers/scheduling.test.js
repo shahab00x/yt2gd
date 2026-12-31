@@ -6,6 +6,7 @@ const A = { videoId: 'aaaaaaaaaaa', title: 'A' };
 const B = { videoId: 'bbbbbbbbbbb', title: 'B' };
 const C = { videoId: 'ccccccccccc', title: 'C' };
 const D = { videoId: 'ddddddddddd', title: 'D' };
+const E = { videoId: 'eeeeeeeeeee', title: 'E' };
 
 test('locked discovery persists pending jobs, enforces overlap and stops stale dispatch on edit', async t => {
   const f = createFixture(t);
@@ -37,9 +38,16 @@ test('locked discovery persists pending jobs, enforces overlap and stops stale d
 
   await runWatcherCheck(w.id, options);
   assert.equal(watchers.getWatcher(w.id).baselineStatus, 'ready');
+  clock.advanceBy(15 * 60_000);
   entries = [A, B, B];
   await runWatcherCheck(w.id, options);
   assert.equal(watchers.findJob(w.id, B.videoId).phase, 'pending');
+  const locked = watchers.getWatcher(w.id);
+  assert.deepEqual(Object.values(locked.jobs).map(job => job.videoId), [B.videoId]);
+  assert.equal(watchers.isDue(locked, clock.now() + 60_000, false), false);
+  assert.equal(watchers.isDue(locked, clock.now() + 15 * 60_000, false), true);
+  assert.equal(watchers.isDue(locked, clock.now(), true), true);
+  assert.equal(watchers.isDue({ ...locked, enabled: false }, clock.now(), true), false);
   assert.equal(downloads, 0);
   assert.equal(publications, 0);
 
@@ -97,6 +105,38 @@ test('locked discovery persists pending jobs, enforces overlap and stops stale d
   await runWatcherCheck(channel.id, channelOptions);
   assert.equal(dateCalls, 1);
   assert.equal(watchers.findJob(channel.id, D.videoId).phase, 'succeeded');
+
+  const limited = watchers.createWatcher({
+    type: 'channel', name: 'request budget', accountId: 'fixture', dailyLimit: 2, limitWindowHours: 1,
+    sourceUrl: 'https://www.youtube.com/@budget/videos',
+  });
+  const dates = [];
+  const attempts = [];
+  const limitedOptions = {
+    ...options,
+    fetchDate: async url => {
+      dates.push(url);
+      return url.endsWith(B.videoId) ? null : '29990101';
+    },
+    downloadVideo: async url => {
+      attempts.push(url);
+      throw new Error('restricted');
+    },
+  };
+  entries = [A];
+  await runWatcherCheck(limited.id, limitedOptions);
+  entries = [D, C, B, A];
+  await runWatcherCheck(limited.id, limitedOptions);
+  clock.advanceBy(60_000);
+  await runWatcherCheck(limited.id, limitedOptions);
+  assert.deepEqual(dates.map(url => url.slice(-11)), [B.videoId, C.videoId]);
+  assert.deepEqual(attempts.map(url => url.slice(-11)), [C.videoId]);
+  assert.equal(watchers.uploadsInWindow(watchers.getWatcher(limited.id), clock.now()), 0);
+  // B is due for retry. D was deferred untouched, and E just appeared.
+  entries = [E, D, C, B, A];
+  clock.advanceBy(3_600_000);
+  await runWatcherCheck(limited.id, limitedOptions);
+  assert.deepEqual(dates.slice(2).map(url => url.slice(-11)), [D.videoId, E.videoId]);
 
   const real = watchers.createWatcher({
     type: 'playlist', name: 'checkpoint fixture', accountId: 'fixture',

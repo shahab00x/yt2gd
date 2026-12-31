@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fetchSourceListing } from '../bastyon/monitor.js';
 import { planDiscovery } from './discovery.js';
 import { sourceIdentity } from './listing.js';
-import { assignDiscoveryRanks, classifyDelivery } from './ordering.js';
+import { assignDiscoveryRanks, classifyDelivery, compareBastyonJobs } from './ordering.js';
 import { findWatcherJob, resetBaseline } from './repository.js';
 import { WatcherRunError } from './runner.js';
 
@@ -26,10 +26,8 @@ export function applyAcceptedDiscovery(watcher, discovery, ranked) {
   for (const job of ranked.jobs) watcher.jobs[job.id] = job;
 }
 
-function bastyonDeliveryPreview(watcher, discovery, ranked, change, now) {
-  const jobs = [...Object.values(watcher.jobs), ...ranked.jobs];
-  const eligibleJobs = jobs.filter(job => job.destinationId === watcher.accountId);
-  const { ready, lookups, deferred, excluded, waitingForQuota } = classifyDelivery(watcher, eligibleJobs, { now });
+function bastyonDeliveryPreview(watcher, discovery, classification, change) {
+  const { ready, lookups, deferred, excluded, waitingForQuota } = classification;
   const upcomingByVideo = new Set();
   const entries = new Map(discovery.listing.entries.map(entry => [entry.videoId, entry]));
   const excludedIds = new Set(excluded.map(job => job.videoId));
@@ -39,9 +37,12 @@ function bastyonDeliveryPreview(watcher, discovery, ranked, change, now) {
     ...lookups.map(job => ({ job, reason: 'check_date' })),
     ...deferred.map(job => ({ job, reason: 'retry_wait' })),
     ...waitingForQuota.map(job => ({ job, reason: 'quota' })),
-  ].sort((a, b) => a.job.rank - b.job.rank).map(({ job, reason }) => {
+  ].sort((a, b) => compareBastyonJobs(a.job, b.job)).map(({ job, reason }) => {
     upcomingByVideo.add(job.videoId);
-    return { videoId: job.videoId, title: job.title || entries.get(job.videoId)?.title || job.videoId, reason };
+    return {
+      videoId: job.videoId, title: job.title || entries.get(job.videoId)?.title || job.videoId,
+      reason, proposed: !Object.hasOwn(watcher.jobs, job.id),
+    };
   });
   const ignored = discovery.listing.listingIds.filter(id => !upcomingByVideo.has(id)).map(videoId => {
     const job = findWatcherJob(watcher, videoId);
@@ -113,9 +114,13 @@ export function createWatcherPreviews(watchers, kind, defaults = {}) {
         confirm: change.decision || 'accept', now: plannedAt, profileId: listing.profileId ?? null, profileVersion: listing.profileVersion ?? null,
       });
       ranked = assignDiscoveryRanks(next, discovery, plannedAt);
-      const classification = classifyDelivery(next, ranked.jobs, { now: plannedAt, kind });
+      const candidates = kind === 'bastyon'
+        ? [...Object.values(next.jobs), ...ranked.jobs].filter(job => job.destinationId === next.accountId)
+        : ranked.jobs;
+      const classification = classifyDelivery(next, candidates, { now: plannedAt, kind });
       const entries = new Map(discovery.listing.entries.map(entry => [entry.videoId, entry]));
-      const byVideo = jobs => new Set(jobs.map(job => job.videoId));
+      const proposed = new Set(ranked.jobs.map(job => job.id));
+      const byVideo = jobs => new Set(jobs.filter(job => proposed.has(job.id)).map(job => job.videoId));
       const ready = byVideo(classification.ready);
       const waiting = byVideo([...classification.lookups, ...classification.deferred, ...classification.waitingForQuota]);
       const excluded = byVideo(classification.excluded);
@@ -130,7 +135,7 @@ export function createWatcherPreviews(watchers, kind, defaults = {}) {
         else items.push({ ...item, action: 'skip', reason: known.has(videoId) ? 'already_seen' : 'live' });
       }
       if (kind === 'bastyon' && change.action === 'check') {
-        deliveryPreview = bastyonDeliveryPreview(next, discovery, ranked, change, plannedAt);
+        deliveryPreview = bastyonDeliveryPreview(next, discovery, classification, change);
       }
     }
 
