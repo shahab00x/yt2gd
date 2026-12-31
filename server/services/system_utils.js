@@ -1,29 +1,19 @@
-import { execSync } from 'child_process';
-import { existsSync, readdirSync, statSync } from 'fs';
+import { existsSync, readdirSync, statSync, statfsSync } from 'fs';
 import { join } from 'path';
-import { TMP_DIR } from './downloader.js';
+import { TMP_DIR, RUNTIME_ROOT } from './runtime-paths.js';
 
 /**
  * Get disk usage for the partition where TMP_DIR resides.
  */
 export function getDiskUsage() {
   try {
-    if (process.platform === 'win32') {
-      // Windows: use wmic
-      const drive = TMP_DIR.charAt(0).toUpperCase();
-      const out = execSync(`wmic logicaldisk where "DeviceID='${drive}:'" get Size,FreeSpace /format:csv`, { encoding: 'utf-8' });
-      const lines = out.trim().split('\n').filter(l => l.trim());
-      const parts = lines[lines.length - 1].split(',');
-      return { total: parseInt(parts[1]) || 0, free: parseInt(parts[2]) || 0 };
-    } else {
-      // Linux/Mac: use df
-      const out = execSync(`df -B1 "${TMP_DIR}" | tail -1`, { encoding: 'utf-8' });
-      const parts = out.trim().split(/\s+/);
-      return { total: parseInt(parts[1]) || 0, free: parseInt(parts[3]) || 0 };
-    }
+    const { bsize, blocks, bavail } = statfsSync(existsSync(TMP_DIR) ? TMP_DIR : RUNTIME_ROOT);
+    const total = blocks * bsize;
+    const free = Math.max(0, bavail * bsize);
+    return { total, free, used: total - free };
   } catch (err) {
     console.warn('⚠️ Failed to get disk usage:', err.message);
-    return { total: 0, free: 0 };
+    return { total: 0, free: 0, used: 0 };
   }
 }
 

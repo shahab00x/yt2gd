@@ -18,9 +18,9 @@ router.use(requireAuth);
 
 
 router.get('/status', (req, res) => {
-  const { total, free, used } = getDiskUsage();
+  const disk = getDiskUsage();
   const contents = tempJobs.list(req.session.user.username);
-  res.json({ disk: { total, free, used }, tmp: { size: contents.reduce((total, file) => total + file.size, 0), contents } });
+  res.json({ disk, tmp: { size: contents.reduce((total, file) => total + file.size, 0), contents } });
 });
 
 router.post('/clear-tmp', trackWork(async (req, res) => {

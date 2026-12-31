@@ -387,7 +387,7 @@ router.post('/drafts/:id/publish', trackWork(async (req, res) => {
 router.get('/storage', (req, res) => {
   const disk = getDiskUsage();
   res.json({
-    disk: { total: disk.total, free: disk.free, used: disk.total - disk.free },
+    disk,
     staging: drafts.stagingInfo(),
   });
 });

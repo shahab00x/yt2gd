@@ -18,6 +18,13 @@ test('the app factory runs authenticated HTTP against disposable state without s
   const settings = await requestApp(app, '/api/auth/settings', { headers: { cookie } });
   assert.equal(settings.status, 200);
   assert.equal(settings.json.hasRefreshToken, false);
+  for (const url of ['/api/system/status', '/api/bastyon/storage']) {
+    const response = await requestApp(app, url, { headers: { cookie } });
+    assert.equal(response.status, 200);
+    const { total, free, used } = response.json.disk;
+    assert.ok(total > 0 && free >= 0 && free <= total);
+    assert.equal(used, total - free);
+  }
   assert.equal(fixture.read(marker), 'fixture scratch data');
   assert.equal(fixture.exists('data/gdrive-watchers.json'), false);
   assert.equal(fixture.exists('data/bastyon-watchers.json'), false);

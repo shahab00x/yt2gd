@@ -48,8 +48,12 @@ export function fillOptions(select, entries, selected) {
 }
 
 export function diskUsage(disk, formatSize) {
-  const { used, total } = disk;
-  const percent = total > 0 ? Math.round(Math.max(0, Math.min(100, (used / total) * 100))) : 0;
+  const { total, free } = disk ?? {};
+  const used = disk?.used ?? (Number.isFinite(free) ? total - free : undefined);
+  if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(used) || used < 0 || used > total) {
+    return element('div', { className: 'file-meta', text: 'Disk usage unavailable' });
+  }
+  const percent = Math.round((used / total) * 100);
   const chart = element('div', { style: 'margin-bottom:8px' });
   const track = element('div', { style: 'background:var(--bg-elevated);border-radius:4px;height:8px;overflow:hidden' });
   const fill = element('div', { style: 'height:100%;transition:width 0.3s' });

@@ -41,3 +41,23 @@ test('invalid links are inert and transfer history inserts external fields as te
   assert.equal(nodes.filter(node => node.tag === 'a').length, 1);
   assert.equal(nodes.find(node => node.tag === 'a').rel, 'noopener');
 });
+
+test('disk usage handles missing used bytes and unavailable storage without a misleading bar', async t => {
+  const { diskUsage } = await import('../../client/src/dom.js');
+  const prior = globalThis.document;
+  globalThis.document = {
+    createElement: () => ({ style: {}, children: [], append(...nodes) { this.children.push(...nodes); } }),
+  };
+  t.after(() => {
+    if (prior === undefined) delete globalThis.document;
+    else globalThis.document = prior;
+  });
+  for (const disk of [{ total: 57, free: 38 }, { total: 57, used: 19 }]) {
+    const [label, track] = diskUsage(disk, String).children;
+    assert.equal(label.textContent, 'Disk: 19 / 57 (33% used)');
+    assert.equal(track.children[0].style.width, '33%');
+  }
+  for (const disk of [null, { total: 57 }, { total: 0, free: 0 }, { total: 57, used: NaN }]) {
+    assert.equal(diskUsage(disk, String).textContent, 'Disk usage unavailable');
+  }
+});
