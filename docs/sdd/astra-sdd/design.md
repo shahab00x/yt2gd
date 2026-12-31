@@ -80,7 +80,7 @@ For Bastyon, the rolling limit also caps distinct videos selected for individual
 
 Assign rank at discovery, before eligibility checks. Larger rank means newer. For channels use ascending timestamps if all are known, otherwise reverse the newest-first listing. For playlists use listing order for end and reverse for start regardless of video dates. Assign consecutive ranks oldest to newest, retaining original ranks on retries. Legacy managed files rank before new discoveries, ordered by logged time then ID. Reordering seen items does not change rank.
 
-Drive selects the highest keepFiles ranks among eligible jobs and managed files. Defer unknown dates separately. Mark older candidates superseded only when enough higher-ranked successes exist. Recompute before a late retry. Do not upload a candidate that would immediately be trashed. Drive latest queues the selected baseline ID once and retains that exact job on failure. Subsequent additions are separate jobs. Bastyon uses ascending rank within each priority group. Skip jobs whose retry time has yet to arrive.
+Drive compares the newest due jobs with verified managed files before requesting individual dates. Select at most keepFiles videos per check, newest first. A failed or excluding date check does not expand that batch. Defer unknown dates separately. Mark older candidates superseded only when enough higher-ranked successes exist. Recompute before a late retry. Do not upload a candidate that would immediately be trashed. Drive latest queues the selected baseline ID once and retains that exact job on failure. Subsequent additions are separate jobs. Bastyon uses ascending rank within each priority group. Skip jobs whose retry time has yet to arrive.
 
 ## D06 · Job recovery
 

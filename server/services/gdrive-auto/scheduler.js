@@ -3,6 +3,7 @@ import { tempJobs, verifiedTemporaryPath } from '../temp-jobs.js';
 import { downloadWithMetadata } from '../downloader.js';
 import { fetchSourceListing, fetchUploadDate } from '../bastyon/monitor.js';
 import { createWatcherRunner, createWatcherTicker, WatcherRunError } from '../watchers/runner.js';
+import { classifyDelivery } from '../watchers/ordering.js';
 import { buildRemoteFileName, countFolderFiles, planDriveSelection } from './helpers.js';
 import { runDriveRetention } from './retention.js';
 import { classifyDriveFolder } from './ownership.js';
@@ -42,12 +43,23 @@ export function runWatcherCheck(id, {
     });
     const pendingReceipts = jobs.filter(job => job.phase === 'uploading');
     const baseline = jobs.find(job => job.bypassDate && job.phase !== 'uploading');
-    const ready = [];
-    for (const job of baseline ? [baseline] : jobs) {
-      const classified = await classifyOne(job);
-      if (classified) ready.push(classified);
+    // Rank from listing metadata and verified Drive files before querying YouTube.
+    const eligibility = classifyDelivery(watcher, baseline ? [baseline] : jobs, { kind: 'drive', now: now() });
+    for (const job of eligibility.excluded) await classifyOne(job);
+    let contenders = [...eligibility.ready, ...eligibility.lookups];
+    async function checkDates(selected) {
+      const ready = [];
+      for (const job of selected) {
+        const classified = await classifyOne(job);
+        if (classified) ready.push(classified);
+      }
+      return ready;
     }
-    if (!ready.length && !watcher.driveFolderId && !pendingReceipts.length) return;
+    // Avoid creating a destination until at least one selected video qualifies.
+    if (!watcher.driveFolderId) {
+      contenders = await checkDates(planDriveSelection(contenders, [], watcher.keepFiles).candidates);
+      if (!contenders.length && !pendingReceipts.length) return;
+    }
 
     let drive;
     let folder;
@@ -105,7 +117,7 @@ export function runWatcherCheck(id, {
       }
     });
     const present = new Set(managed.map(file => file.videoId));
-    const candidates = ready.filter(job => {
+    const candidates = contenders.filter(job => {
       if (!present.has(job.videoId)) return true;
       storeJob(job.id, { phase: 'excluded', errorCode: 'ALREADY_DELIVERED' });
       result.skippedExisting++;
@@ -134,12 +146,13 @@ export function runWatcherCheck(id, {
         if (retention.complete) current.retentionApproval = null;
       });
     };
-    if (!plan.candidates.length) {
+    const selected = watcher.driveFolderId ? await checkDates(plan.candidates) : plan.candidates;
+    if (!selected.length) {
       await retain();
       return;
     }
 
-    for (const candidate of plan.candidates) {
+    for (const candidate of selected) {
       const job = { ...candidate, destinationId: folder.id };
       const current = check();
       const temp = tempJobs.create('drive:' + id, { kind: 'drive', reference: job.id });

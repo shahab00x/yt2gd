@@ -90,15 +90,17 @@ quality, original audio. `initialMode` is `latest` (checkbox on) or `future`
    50% of the historical maximum (minimum history: 20). Playlists are exempt
    because curators legitimately remove items. Nothing is marked or uploaded.
 4. First check handling (see §5).
-5. Diff against `seenVideoIds`, order newest-first, then keep only the newest
-   `keepFiles` candidates. Older unseen videos are marked seen without
-   download; uploading them could never affect the final folder state.
-6. For channel sources only, apply the creation-date cutoff: candidates whose
-   upload date is before the watcher's creation day are marked seen and skipped.
-   Playlists are curator-defined, so this cutoff is not applied.
-7. Ensure `yt2gd/auto-uploaded/<folderName>` exists and list existing files.
+5. Rank new discoveries and due jobs newest first. For a pinned folder,
+   verify managed files before individual YouTube requests. Compare their
+   ranks with the jobs and select at most `keepFiles` videos per check.
+   Keep older candidates pending until newer verified files supersede them.
+6. Look up missing publication dates only for selected channel videos.
+   Exclude videos published before the watcher start day. Defer unknown
+   dates. Neither outcome expands the batch during this check. Playlists
+   require no date requests.
+7. For a new destination, create the folder only after a video qualifies.
 8. For each eligible candidate:
-   - Skip if a Drive file name already starts with its 11-character video id.
+   - Skip videos already present as verified managed files.
    - Download to a per-video temp directory using the existing
      `downloadWithMetadata()`.
    - Upload into the watcher folder with the deterministic name

@@ -161,10 +161,22 @@ test('normal check persists older candidates while uploading the highest-ranked 
   const w = makeWatcher({ keepFiles: 2 });
   watchers.markSeeded(w.id, []);
   const entries = [entry(C, 300), entry(E, 100), entry(A, 500), entry(D, 200), entry(B, 400)];
-  const { deps, calls } = makeDeps({ entries });
+  const files = [];
+  const { deps, calls } = makeDeps({
+    entries, existingFiles: files,
+    uploadImpl: async ({ folderId, remoteName, options }) => {
+      const file = {
+        id: 'file-' + options.appProperties.videoId, name: remoteName, parents: [folderId],
+        mimeType: 'video/mp4', trashed: false, appProperties: options.appProperties,
+      };
+      files.push(file);
+      return file;
+    },
+  });
 
   const result = await runWatcherCheck(w.id, deps);
 
+  assert.deepEqual(calls.dates.map(d => d.url.slice(-11)), [A, B]);
   assert.equal(result.uploaded.length, 2);
   assert.equal(result.skippedBacklog, 0);
   for (const id of [C, D, E]) assert.equal(watchers.findJob(w.id, id).phase, 'pending');
@@ -174,6 +186,32 @@ test('normal check persists older candidates while uploading the highest-ranked 
   );
   const afterW = watchers.getWatcher(w.id);
   for (const id of [A, B, C, D, E]) assert.ok(afterW.seenVideoIds.includes(id));
+
+  const next = await runWatcherCheck(w.id, deps);
+  assert.equal(next.skippedBacklog, 3);
+  assert.equal(calls.dates.length, 2);
+  assert.equal(calls.downloads.length, 2);
+  assert.equal(calls.uploads.length, 2);
+});
+
+test('a pinned Drive watcher stops after the newest batch even when date checks fail', async () => {
+  const w = makeWatcher({ keepFiles: 2 });
+  watchers.markSeeded(w.id, [E]);
+  watchers.setDriveFolder(w.id, { id: 'folder-1', name: 'test' });
+  const { deps, calls } = makeDeps({
+    entries: [entry(A, 500), entry(B, 400), entry(C, 300), entry(D, 200), entry(E, 100)],
+    fetchDateImpl: url => {
+      if (url.endsWith(A)) throw new Error('metadata unavailable');
+      return '20000101';
+    },
+  });
+  await runWatcherCheck(w.id, deps);
+  assert.deepEqual(calls.dates.map(d => d.url.slice(-11)), [A, B]);
+  assert.equal(calls.downloads.length, 0);
+  assert.equal(calls.uploads.length, 0);
+  assert.equal(watchers.findJob(w.id, A).phase, 'retry_wait');
+  assert.equal(watchers.findJob(w.id, B).phase, 'excluded');
+  for (const id of [C, D]) assert.equal(watchers.findJob(w.id, id).phase, 'pending');
 });
 
 test('a manual replacement uploads without pruning a mixed folder', async () => {
