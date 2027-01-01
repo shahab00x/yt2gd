@@ -1,7 +1,10 @@
 import { CookieProfileError, leaseProfile, updateProfileHealth } from './cookie-profiles.js';
 import { loadSettings } from './settings.js';
+import { syncDriveCookies } from './drive-cookie-sync.js';
+import { redactTransportText } from './transport-text.js';
 
 const cooldown = 30 * 60_000;
+const driveCookieSyncTimeout = 5_000;
 const sessionLimit = /session has been rate[- ]limited by YouTube/i;
 const classification = [
   ['YTDLP_THROTTLED', sessionLimit, 'YouTube is limiting this session.'],
@@ -47,14 +50,44 @@ export function validateProfileOrder(ids) {
 
 export async function withYoutubeCookies(url, {
   ids = null, preferred = null, signal, readOnly = false, now = Date.now, canRotate = () => true,
+  syncDrive = syncDriveCookies, syncTimeoutMs = driveCookieSyncTimeout,
 }, run) {
   signal?.throwIfAborted();
   if (!isYouTubeUrl(url) || (Array.isArray(ids) && ids.length === 0)) {
     return { value: await run({ cookiesPath: null, profileId: null }), profileId: null };
   }
+  let syncTimer;
+  try {
+    await Promise.race([
+      Promise.resolve().then(syncDrive),
+      new Promise((_, reject) => {
+        syncTimer = setTimeout(() => reject(new Error('Google Drive cookie check timed out.')), syncTimeoutMs);
+      }),
+    ]);
+  } catch (error) {
+    console.warn(`[Drive cookies] Could not check Google Drive; using available server cookie profiles: ${redactTransportText(error.message).slice(0, 500)}`);
+  } finally {
+    clearTimeout(syncTimer);
+  }
   const settings = loadSettings();
   const configured = settings.cookieProfiles || [];
-  const ordered = ids ?? configured.map(profile => profile.id);
+  const driveProfiles = configured.filter(profile => profile.source === 'drive' && profile.driveAvailable !== false);
+  const selected = ids === null
+    ? configured.filter(profile => profile.source !== 'drive' || profile.driveAvailable !== false).map(profile => profile.id)
+    : ids.filter(id => {
+        const profile = configured.find(item => item.id === id);
+        return !profile || profile.source !== 'drive' || profile.driveAvailable !== false;
+      });
+  const ordered = [];
+  const add = id => { if (!ordered.includes(id)) ordered.push(id); };
+  for (const id of selected) {
+    for (const profile of driveProfiles.filter(item => item.supersedesProfileId === id)) add(profile.id);
+    add(id);
+  }
+  for (const profile of driveProfiles) add(profile.id);
+  if (ids?.length && !ordered.length) {
+    throw new CookieProfileError('COOKIES_UNAVAILABLE', 'No selected cookie profile is available. Review the selection in Settings.', 409);
+  }
   if (!ordered.length) {
     if (settings.cookieMigrationError || settings.cookiesPath) {
       throw new CookieProfileError('COOKIES_UNAVAILABLE', 'Repair the legacy cookie profile in Settings or choose anonymous access.', 409);

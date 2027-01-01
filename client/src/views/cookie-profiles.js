@@ -33,11 +33,23 @@ export function manageCookieProfiles(api, form, list, notice) {
     const ids = profiles.map(profile => profile.id);
     profiles.forEach((profile, index) => {
       const row = element('section', { className: 'history-item', style: 'margin-bottom:8px' });
-      row.append(element('strong', { text: profile.name }), element('p', { className: 'hint', text: statusText(profile) }));
+      const sourceLabel = profile.source === 'drive'
+        ? (profile.driveAvailable ? 'Google Drive · ' : 'Google Drive copy not in use · ')
+        : '';
+      row.append(element('strong', { text: profile.name }), element('p', { className: 'hint', text: sourceLabel + statusText(profile) }));
       const earlier = action('Move up', () => run(() => api.order(move(ids, index, index - 1))));
       const later = action('Move down', () => run(() => api.order(move(ids, index, index + 1))));
       earlier.disabled = index === 0;
       later.disabled = index === ids.length - 1;
+      const test = action('Test', () => run(async () => {
+        const { profile: updated } = await api.test(profile.id);
+        notice.textContent = statusText(updated);
+      }));
+      if (profile.source === 'drive') {
+        row.append(earlier, later, test);
+        list.append(row);
+        return;
+      }
       const replacement = element('input');
       replacement.type = 'file';
       replacement.accept = '.txt,text/plain';
@@ -45,11 +57,7 @@ export function manageCookieProfiles(api, form, list, notice) {
       replacement.addEventListener('change', () => {
         if (replacement.files[0]) run(() => api.replace(profile.id, replacement.files[0]), 'Cookie profile replaced.');
       });
-      row.append(earlier, later, replacement, action('Replace file', () => replacement.click()),
-        action('Test', () => run(async () => {
-          const { profile: updated } = await api.test(profile.id);
-          notice.textContent = statusText(updated);
-        })),
+      row.append(earlier, later, replacement, action('Replace file', () => replacement.click()), test,
         action('Remove', () => {
           if (confirm(`Remove the cookie profile “${profile.name}”?`)) run(() => api.remove(profile.id), 'Cookie profile removed.');
         }));

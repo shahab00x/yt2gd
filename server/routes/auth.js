@@ -14,6 +14,7 @@ import {
 import { listWatchers as bastyonWatchers } from '../services/bastyon/watchers.js';
 import { listWatchers as driveWatchers } from '../services/gdrive-auto/watchers.js';
 import { testCookieProfile } from '../services/cookie-test.js';
+import { invalidateDriveCookieSync } from '../services/drive-cookie-sync.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -146,10 +147,18 @@ async function saveUpload(req, legacy = false) {
     uploadCookies(req, req.res, error => error ? reject(error) : resolve());
   });
   if (!req.file) throw new CookieProfileError('COOKIE_FILE_REQUIRED', 'Choose a cookies.txt file.');
-  return saveProfile({ id: req.params.id, name: req.body?.name, text: req.file.buffer, legacy });
+  const profile = saveProfile({
+    id: req.params.id, name: req.body?.name, text: req.file.buffer, legacy,
+    sourceFileName: req.file.originalname,
+  });
+  invalidateDriveCookieSync();
+  return profile;
 }
 
 function removeProfile(id) {
+  if (loadSettings().cookieProfiles?.some(profile => profile.id === id && profile.source === 'drive')) {
+    throw new CookieProfileError('DRIVE_COOKIE_MANAGED', 'This cookie profile is managed by Google Drive. Remove its file from yt2gd/cookies instead.', 409);
+  }
   const names = [...bastyonWatchers({ summaries: false }), ...driveWatchers({ summaries: false })]
     .filter(watcher => watcher.cookieProfileIds?.includes(id)).map(watcher => watcher.name);
   if (names.length) {
@@ -171,6 +180,9 @@ router.put('/cookie-profiles/order', requireAuth, profileRequest((req, res) => {
   res.json({ profiles: orderProfiles(req.body?.ids) });
 }));
 router.put('/cookie-profiles/:id', requireAuth, profileRequest(async (req, res) => {
+  if (loadSettings().cookieProfiles?.some(profile => profile.id === req.params.id && profile.source === 'drive')) {
+    throw new CookieProfileError('DRIVE_COOKIE_MANAGED', 'This cookie profile is managed by Google Drive. Update its file in yt2gd/cookies instead.', 409);
+  }
   res.json({ profile: await saveUpload(req) });
 }));
 router.delete('/cookie-profiles/:id', requireAuth, profileRequest((req, res) => {

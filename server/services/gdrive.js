@@ -2,6 +2,7 @@ import { google } from 'googleapis';
 import { createReadStream, statSync, existsSync } from 'fs';
 import { readdir } from 'fs/promises';
 import { basename, join, sep, relative } from 'path';
+import { Readable } from 'node:stream';
 import { loadSettings } from './settings.js';
 import progressStream from 'progress-stream';
 import {
@@ -94,6 +95,45 @@ async function findOrCreateFolder(drive, name, parentId = null) {
   });
   console.log(`📁 Created folder "${name}" (${created.data.id})`);
   return created.data.id;
+}
+
+export async function ensureYt2gdFolder(drive) {
+  return findOrCreateFolder(drive, 'yt2gd', null);
+}
+
+export async function findDriveFolder(drive, name, parentId) {
+  const parent = parentId ? `'${escapeDriveQueryValue(parentId)}' in parents` : `'root' in parents`;
+  const files = await completeDriveList(drive, { q: [
+    parent, `name = '${escapeDriveQueryValue(name)}'`,
+    `mimeType = '${folderMime}'`, 'trashed = false',
+  ].join(' and ') });
+  if (files.length > 1) throw driveError('DRIVE_FOLDER_AMBIGUOUS', `More than one "${name}" folder exists in Google Drive.`);
+  return files[0] || null;
+}
+
+export async function createDriveTextFile(drive, name, parentId, content) {
+  const { data } = await drive.files.create({
+    requestBody: { name, mimeType: 'text/markdown', parents: [parentId] },
+    media: { mimeType: 'text/markdown', body: Readable.from([content]) },
+    fields: driveFields,
+  }, { retry: false });
+  if (!data?.id) throw driveError('DRIVE_CREATE_UNCONFIRMED', `Google Drive did not confirm creation of "${name}".`, 502);
+  return data;
+}
+
+export async function downloadDriveTextFile(drive, fileId, maxBytes) {
+  const { data } = await drive.files.get({ fileId, alt: 'media' }, { responseType: 'stream' });
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of data) {
+    size += chunk.length;
+    if (size > maxBytes) {
+      data.destroy?.();
+      throw driveError('DRIVE_INPUT_TOO_LARGE', 'A Google Drive input file exceeds the allowed size.', 413);
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 /**

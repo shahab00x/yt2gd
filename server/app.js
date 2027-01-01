@@ -6,6 +6,7 @@ import { createApp } from './create-app.js';
 import { retryDueDrafts } from './services/bastyon/publisher.js';
 import { startWatcherScheduler } from './services/bastyon/scheduler.js';
 import { startGdriveWatcherScheduler } from './services/gdrive-auto/scheduler.js';
+import { startDriveInputScheduler } from './services/drive-inputs.js';
 
 import { INSTALL_ROOT, DEPLOYMENT_HOME } from './services/runtime-paths.js';
 import { migrateLegacySettings } from './services/settings.js';
@@ -117,6 +118,7 @@ async function startWorkers() {
     }, 60_000);
   }
   if (deliveryReady && settingsReady && driveWatchersReady) startGdriveWatcherScheduler();
+  if (settingsReady) startDriveInputScheduler();
 
   setInterval(() => {
     if (work.paused || deployment.busy() || binaryUpdating) return;

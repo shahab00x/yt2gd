@@ -84,4 +84,21 @@ test('Only an expired session rotates, keeps the preferred profile, and limits c
     acceptedProfileId: a.id, seenVideoIds: ['aaaaaaaaaaa'] }, { entries: [{ videoId: 'bbbbbbbbbbb' }] }, { profileId: b.id });
   assert.equal(discovery.review.reason, 'changed_profile_catalog');
   assert.deepEqual(discovery.candidates, []);
+
+  const previousWarn = console.warn;
+  console.warn = () => {};
+  try {
+    const driveFailure = await withYoutubeCookies(youtube, {
+      ids: [b.id], syncDrive: async () => { throw new Error('Drive unavailable'); },
+    }, syntheticOperation);
+    assert.equal(driveFailure.profileId, b.id);
+    const startedAt = Date.now();
+    const timedOut = await withYoutubeCookies(youtube, {
+      ids: [b.id], syncDrive: () => new Promise(() => {}), syncTimeoutMs: 10,
+    }, syntheticOperation);
+    assert.equal(timedOut.profileId, b.id);
+    assert.ok(Date.now() - startedAt < 500);
+  } finally {
+    console.warn = previousWarn;
+  }
 });

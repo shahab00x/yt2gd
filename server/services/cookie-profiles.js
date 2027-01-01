@@ -1,9 +1,9 @@
 import {
-  chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync,
+  chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, statSync,
   realpathSync, readdirSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DATA_DIR } from './runtime-paths.js';
 import { loadSettings, updateSettings } from './settings.js';
 
@@ -22,6 +22,11 @@ export class CookieProfileError extends Error {
     this.code = code;
     this.statusCode = statusCode;
   }
+}
+
+function sameFileName(left, right) {
+  return typeof left === 'string' && typeof right === 'string' &&
+    left.toLowerCase() === right.toLowerCase();
 }
 
 const invalid = () => new CookieProfileError('COOKIES_INVALID', 'Upload a valid Netscape cookies.txt file.');
@@ -98,8 +103,8 @@ function availableProfile(profile) {
 }
 
 function publicProfile(profile, index) {
-  const { id, name, status = 'untested', lastSuccessAt = null, cooldownUntil = null, errorCode = null } = profile;
-  return { id, name, order: index, status, lastSuccessAt, cooldownUntil, errorCode };
+  const { id, name, source = 'upload', driveAvailable = true, status = 'untested', lastSuccessAt = null, cooldownUntil = null, errorCode = null } = profile;
+  return { id, name, source, driveAvailable, order: index, status, lastSuccessAt, cooldownUntil, errorCode };
 }
 
 export function listProfiles(settings = loadSettings()) {
@@ -128,16 +133,26 @@ function validateText(content) {
   }
 }
 
-export function saveProfile({ id, name, text, legacy = false }) {
+export function saveProfile({
+  id, name, text, legacy = false, source = 'upload', sourceFileName,
+  driveFileId, driveModifiedTime, uploadedAt, supersedesProfileId,
+}) {
   const content = validateText(text);
   privateDirectory(root);
   const settings = loadSettings();
   id ||= legacy ? settings.legacyCookieProfileId : null;
   const current = profilesOf(settings).find(profile => profile.id === id);
   if (id && !current) throw new CookieProfileError('PROFILE_NOT_FOUND', 'Cookie profile not found.', 404);
+  const savedFileName = sourceFileName ? basename(sourceFileName) : current?.sourceFileName ?? null;
   const profile = {
     id: id || randomUUID(), version: randomUUID(),
     name: cleanName(name ?? current?.name ?? (legacy ? 'Default' : ''), profilesOf(settings), id),
+    source,
+    sourceFileName: savedFileName,
+    uploadedAt: source === 'drive' ? (uploadedAt ?? current?.uploadedAt ?? null) : Date.now(),
+    driveFileId: source === 'drive' ? driveFileId : (current && sameFileName(current.sourceFileName, savedFileName) ? current.driveFileId ?? null : null),
+    driveModifiedTime: source === 'drive' ? driveModifiedTime : (current && sameFileName(current.sourceFileName, savedFileName) ? current.driveModifiedTime ?? null : null),
+    supersedesProfileId: source === 'drive' ? supersedesProfileId ?? current?.supersedesProfileId ?? null : null,
     status: 'untested', lastSuccessAt: null, cooldownUntil: null, errorCode: null,
   };
   const path = versionPath(profile);
@@ -148,6 +163,13 @@ export function saveProfile({ id, name, text, legacy = false }) {
     const index = currentProfiles.findIndex(item => item.id === profile.id);
     if (index < 0) currentProfiles.push(profile);
     else currentProfiles[index] = profile;
+    if (source !== 'drive' && savedFileName) {
+      for (const currentProfile of currentProfiles) {
+        if (currentProfile.source === 'drive' && sameFileName(currentProfile.sourceFileName, savedFileName)) {
+          currentProfile.driveAvailable = false;
+        }
+      }
+    }
     saved.cookieProfiles = currentProfiles;
     saved.cookieMigrationError = null;
     if (legacy) saved.legacyCookieProfileId = profile.id;
@@ -158,6 +180,48 @@ export function saveProfile({ id, name, text, legacy = false }) {
   });
   sweepVersions();
   return listProfiles().find(item => item.id === profile.id);
+}
+
+export function syncDriveCookieProfile({ fileId, fileName, modifiedTime, text }) {
+  const settings = loadSettings();
+  const profiles = profilesOf(settings);
+  const normalizedFileName = basename(fileName);
+  const stem = normalizedFileName.replace(/\.txt$/i, '').slice(0, 70);
+  const current = profiles.find(profile => profile.source === 'drive' &&
+    (profile.driveFileId === fileId || sameFileName(profile.sourceFileName, normalizedFileName)));
+  const uploadedMatches = profiles.filter(profile => profile.source !== 'drive' &&
+    (sameFileName(profile.sourceFileName, normalizedFileName) ||
+      (!profile.sourceFileName && sameFileName(profile.name, stem)) ||
+      (!profile.sourceFileName && profile.id === settings.legacyCookieProfileId && stem.toLowerCase() === 'cookies')));
+  const uploaded = uploadedMatches
+    .map(profile => ({ profile, time: profile.uploadedAt ?? statSync(versionPath(profile)).mtimeMs }))
+    .sort((left, right) => right.time - left.time)[0];
+  const driveTime = Date.parse(modifiedTime);
+  if (!Number.isFinite(driveTime)) return null;
+  const uploadedTime = uploaded?.time || 0;
+  if (driveTime <= (uploadedTime || 0)) return null;
+  if (current && driveTime <= (current.driveModifiedTime || 0)) return current.id;
+  return saveProfile({
+    id: current?.id, name: current?.name || `${stem} (Google Drive)`, text,
+    source: 'drive', sourceFileName: normalizedFileName,
+    driveFileId: fileId, driveModifiedTime: driveTime, supersedesProfileId: uploaded?.profile.id || null,
+  }).id;
+}
+
+export function markDriveProfilesAvailable(fileIds) {
+  const available = new Set(fileIds);
+  updateSettings(saved => {
+    let changed = false;
+    for (const profile of profilesOf(saved)) {
+      if (profile.source !== 'drive') continue;
+      const next = available.has(profile.id);
+      if (profile.driveAvailable !== next) {
+        profile.driveAvailable = next;
+        changed = true;
+      }
+    }
+    return changed;
+  });
 }
 
 export function orderProfiles(ids) {
