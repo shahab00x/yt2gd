@@ -3,7 +3,8 @@ import { tempJobs, verifiedTemporaryPath } from './temp-jobs.js';
 import { downloadFile } from './downloader.js';
 import { driveConfigured, syncDriveCookies } from './drive-cookie-sync.js';
 import {
-  createDriveTextFile, downloadDriveTextFile, ensureYt2gdFolder, findDriveFolder,
+  createDriveTextFile, downloadDriveTextFile, ensureDriveFolder, ensureYt2gdFolder,
+  findDriveFolder,
   getDriveClient, listDriveFolderFiles, readDriveFile, trashDriveFile,
   uploadFolderToGDrive, uploadToGDrive,
 } from './gdrive.js';
@@ -15,17 +16,17 @@ const POLL_INTERVAL = 60_000;
 const readmeName = 'README.md';
 const readmeContent = `# yt2gd Google Drive folders
 
-yt2gd checks this folder every minute while Google Drive is configured. The folders below are optional; create them only if you want to use the corresponding feature.
+yt2gd checks this folder every minute while Google Drive is configured. It creates the \`cookies\` and \`requests\` subfolders automatically if they are missing. Add files to either folder to use that feature.
 
-## Cookies (optional)
+## Cookies
 
-Create a folder named \`cookies\` and put one or more Netscape-format YouTube \`.txt\` cookie files in it. yt2gd checks for newer Drive copies and uses them across YouTube downloads and background watchers, including Bastyon Auto and Google Drive Auto. Files are compared by name with matching cookies uploaded in the app; a newer Drive file is synced, while a newer app upload remains in use. Cookie files are not deleted from Drive.
+Put one or more Netscape-format YouTube \`.txt\` cookie files in \`cookies\`. yt2gd checks for newer Drive copies and uses them across YouTube downloads and background watchers, including Bastyon Auto and Google Drive Auto. Files are compared by name with matching cookies uploaded in the app; a newer Drive file is synced, while a newer app upload remains in use. Cookie files are not deleted from Drive.
 
-If \`cookies\` is absent, yt2gd uses cookie profiles uploaded through the app.
+If the folder is empty, yt2gd uses cookie profiles uploaded through the app.
 
-## Requests (optional)
+## Requests
 
-Create a folder named \`requests\` and add one \`.txt\` file per YouTube request. Use one link on the first line, followed by optional type and quality lines:
+Add one \`.txt\` file per YouTube request in \`requests\`. Use one link on the first line, followed by optional type and quality lines:
 
 \`\`\`text
 https://www.youtube.com/watch?v=VIDEO_ID
@@ -35,7 +36,7 @@ https://www.youtube.com/watch?v=VIDEO_ID
 
 Use \`<audio>\` for audio, and a quality such as \`<480>\`, \`<720>\`, or \`<1080>\`; type and quality may appear in either order. Omit either line for the default (video, best quality). yt2gd downloads and uploads each valid request to its usual dated folder, then moves the request file to Drive trash after a confirmed upload. Failed or invalid requests are left in place.
 
-Neither optional folder is created automatically. The README is created automatically if missing.
+The README is created automatically if missing.
 `;
 
 let cycleRunning = false;
@@ -130,8 +131,8 @@ export async function runDriveInputCycle({
     } catch (error) {
       console.warn(`[Drive cookies] Sync failed; using available server cookie profiles: ${error.message}`);
     }
-    const folder = await findDriveFolder(drive, 'requests', rootId);
-    if (!folder) return { processed: 0 };
+    await ensureDriveFolder(drive, 'cookies', rootId);
+    const folder = await ensureDriveFolder(drive, 'requests', rootId);
     const files = await listDriveFolderFiles(drive, folder.id);
     let processed = 0;
     for (const file of files.filter(item => item.mimeType !== 'application/vnd.google-apps.folder' && /\.txt$/i.test(item.name || ''))) {

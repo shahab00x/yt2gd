@@ -98,7 +98,7 @@ async function findOrCreateFolder(drive, name, parentId = null) {
 }
 
 export async function ensureYt2gdFolder(drive) {
-  return findOrCreateFolder(drive, 'yt2gd', null);
+  return (await ensureDriveFolder(drive, 'yt2gd', null)).id;
 }
 
 export async function findDriveFolder(drive, name, parentId) {
@@ -109,6 +109,22 @@ export async function findDriveFolder(drive, name, parentId) {
   ].join(' and ') });
   if (files.length > 1) throw driveError('DRIVE_FOLDER_AMBIGUOUS', `More than one "${name}" folder exists in Google Drive.`);
   return files[0] || null;
+}
+
+export async function ensureDriveFolder(drive, name, parentId) {
+  const existing = await findDriveFolder(drive, name, parentId);
+  if (existing) return existing;
+  const { data } = await drive.files.create({
+    requestBody: {
+      name, mimeType: folderMime,
+      parents: parentId ? [parentId] : [],
+    },
+    fields: driveFields,
+  }, { retry: false });
+  if (!data?.id || data.mimeType !== folderMime) {
+    throw driveError('DRIVE_FOLDER_CREATE_UNCONFIRMED', `Google Drive did not confirm creation of the "${name}" folder.`, 502);
+  }
+  return data;
 }
 
 export async function createDriveTextFile(drive, name, parentId, content) {

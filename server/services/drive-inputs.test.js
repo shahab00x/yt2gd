@@ -8,7 +8,7 @@ import { createFixture } from '../test/helpers.js';
 const localCookie = '.youtube.com\tTRUE\t/\tTRUE\t2000000000\tSID\tlocal-session';
 const driveCookie = '.youtube.com\tTRUE\t/\tTRUE\t2000000000\tSID\tdrive-session';
 
-test('Drive cookies sync by freshness; request files parse, upload before trash, and optional folders stay optional', async t => {
+test('Drive cookies sync by freshness; requests upload before trash and input folders initialize automatically', async t => {
   const fixture = createFixture(t);
   const settings = await import('./settings.js');
   const cookies = await import('./cookie-profiles.js');
@@ -97,23 +97,23 @@ test('Drive cookies sync by freshness; request files parse, upload before trash,
   }), /upload failed/);
 
   const created = [];
-  const dormantDrive = {
+  const initializingDrive = {
     files: {
       list: async ({ q }) => q.includes("name = 'yt2gd'")
         ? { data: { files: [{ id: 'root', name: 'yt2gd', mimeType: 'application/vnd.google-apps.folder' }] } }
         : { data: { files: [] } },
       create: async ({ requestBody, media }) => {
         let text = '';
-        for await (const chunk of media.body) text += chunk;
-        created.push({ name: requestBody.name, text });
-        return { data: { id: 'readme', ...requestBody } };
+        if (media?.body) {
+          for await (const chunk of media.body) text += chunk;
+        }
+        created.push({ name: requestBody.name, text, mimeType: requestBody.mimeType });
+        return { data: { id: requestBody.name, ...requestBody } };
       },
     },
   };
-  assert.deepEqual(await runDriveInputCycle({ getDrive: () => dormantDrive }), { processed: 0 });
-  assert.equal(created.length, 1);
-  assert.equal(created[0].name, 'README.md');
-  assert.match(created[0].text, /cookies/);
-  assert.match(created[0].text, /requests/);
+  assert.deepEqual(await runDriveInputCycle({ getDrive: () => initializingDrive }), { processed: 0 });
+  assert.deepEqual(created.map(item => item.name), ['README.md', 'cookies', 'requests']);
+  assert.match(created.find(item => item.name === 'README.md').text, /automatically/);
   assert.equal(fixture.exists('data/settings.json'), true);
 });
